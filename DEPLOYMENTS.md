@@ -5,6 +5,37 @@ can audit a deployment against the repository. It is the single source of
 truth: the web app and API repos link back here rather than maintaining their
 own copies.
 
+## Deployment order and links
+
+For a new environment, follow the order used by `scripts/deploy.sh`:
+
+1. Deploy and initialize **compliance**. Add the issuer/operator addresses
+   that must pass the compliance gate before they hold or transfer the sample
+   asset.
+2. Deploy and initialize **registry**. It is an independent discovery
+   contract; it does not gate token deployment.
+3. Deploy and initialize **dividend**. It is also independent at deployment
+   time; each distribution names its asset-token address when it is created.
+4. Deploy and initialize **asset-token**, passing the compliance contract id
+   as `compliance_contract`. Its transfer and mint paths call
+   `compliance.is_allowed`.
+5. Register the asset-token id with the registry using `register_asset`.
+   Dividend claims later read `balance` and `total_supply` from the named
+   asset-token and transfer the payout token.
+
+```text
+asset-token ──is_allowed──▶ compliance
+dividend ──reads balance / total_supply──▶ asset-token
+asset-token ──registered in──▶ registry
+dividend ──transfers──▶ payout token
+```
+
+The registry and dividend contracts have no stored deployment-time link to
+the token. The compliance address is the required link configured in
+asset-token initialization. The sample deployment uses one operator for
+convenience; production deployments should review [SECURITY.md](SECURITY.md)
+and select independent admin addresses where appropriate.
+
 ## Testnet
 
 | Contract    | Id | Deploying commit | WASM sha256 |
