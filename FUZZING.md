@@ -144,11 +144,11 @@ If the fuzzer discovers a crash or invariant violation:
 
 ## Current Coverage
 
-| Target                         | Contract   | Invariants verified |
-|--------------------------------|------------|---------------------|
-| `fuzz_dividend_arithmetic`     | dividend   | claim total <= pool; overflow/underflow detection; dust |
-| `compliance_batch_allowlist`   | compliance | counter == list len; atomic batch commit/revert |
-| `compliance_expiry`            | compliance | expiry boundary semantics; sentinel `0` never lapses |
-| `compliance_jurisdiction_race` | compliance | blocked jur always denies; blocked list <-> flag consistency |
-| `compliance_is_allowed`        | compliance | correct boolean for all status x expiry x block x hold-period combinations |
-| `asset_token_transfer_batch`   | asset-token | success implies positive amounts, compliant recipients, unpaused token; total supply conserved; no negative balances; self-transfer batches are no-ops |
+| Target | Contract | Bug class or motivation | Invariants verified |
+|---|---|---|---|
+| `fuzz_dividend_arithmetic` | dividend | Overflow/underflow and rounding at claim boundaries (issue #378). | Claims never exceed the pool; checked arithmetic rejects overflow/underflow; rounding dust is bounded. |
+| `compliance_batch_allowlist` | compliance | Partial batch mutation and counter/list divergence on invalid entries (issue #456). | Counter equals stored list length; a rejected batch commits no partial entries. |
+| `compliance_expiry` | compliance | Expiry off-by-one and mishandling the `0` never-expire sentinel (issue #456). | Positive expiry is enforced at its ledger boundary; `0` never expires. |
+| `compliance_jurisdiction_race` | compliance | Inconsistent results when jurisdiction blocks change around KYC updates; the repository does not record a single originating issue. | A blocked jurisdiction always denies; the blocked list and lookup flag agree. |
+| `compliance_is_allowed` | compliance | Missed state combinations across status, expiry, blocks, and holding periods (issue #456). | Result matches the contract policy for the generated state combination. |
+| `asset_token_transfer_batch` | asset-token | Overflow, partial batch effects, or missed transfer gates (issue #493). | Successful batches preserve supply, use positive amounts, require compliance and an unpaused token; self-transfers do not change balances. |
