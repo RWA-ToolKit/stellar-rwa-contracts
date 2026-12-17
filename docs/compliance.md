@@ -1,5 +1,9 @@
 # Compliance Contract
 
+**Who should read this:** Integrators checking whether an address may hold or
+transfer an asset, compliance operators managing allowlist and jurisdiction
+records, and auditors reviewing authorization, expiry, and enforcement rules.
+
 The compliance contract is the **core differentiator** of the RWA Toolkit. It
 maintains the KYC allowlist and jurisdiction rules that decide who may hold or
 transfer a tokenized asset. The asset-token contract calls
