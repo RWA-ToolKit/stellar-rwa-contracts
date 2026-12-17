@@ -24,9 +24,9 @@ For a new environment, follow the order used by `scripts/deploy.sh`:
    asset-token and transfer the payout token.
 
 ```text
-asset-token ──is_allowed──▶ compliance
-dividend ──reads balance / total_supply──▶ asset-token
-asset-token ──registered in──▶ registry
+asset-token ──calls is_allowed──▶ compliance
+dividend ──calls balance / total_supply──▶ asset-token
+issuer/operator ──register_asset(asset-token)──▶ registry
 dividend ──transfers──▶ payout token
 ```
 
@@ -79,4 +79,4 @@ The script prints `MATCH` when the locally built wasm matches the deployed
 contract and `MISMATCH` otherwise, exiting non-zero on a mismatch so it can be
 used in CI or audit scripts.
 
-Requirements: `stellar` CLI (>= 22), `git`, and `sha256sum` (or `shasum`).
+Requirements: `stellar` CLI (>= 26.0.0), `git`, and `sha256sum` (or `shasum`).
