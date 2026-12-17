@@ -98,6 +98,18 @@ cargo test
 cargo test -p compliance
 ```
 
+
+### Test file naming
+
+For a new, issue-specific regression test file, prefer
+`test_<issue-number>_<behavior>.rs` (for example,
+`test_558_get_assets_by_type_page_events.rs`). Put general tests that do not
+need a separate file in the contract's existing `test.rs` or focused test
+module. Contributor-handle prefixes in older files are historical; do not
+rename them, and do not add a new author prefix when an issue number or
+behavior-based name is available. Keep the test function name explicit about
+the invariant or failure being checked.
+
 ## Pre-PR checks
 
 Run the core local checks before opening a pull request:
