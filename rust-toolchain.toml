@@ -1,9 +1,8 @@
-# Toolchain re-validated 2026-11-20 (issue #754).
-# Using `channel = "stable"` (not a pinned version string) so the workspace
-# always tracks the current Rust stable release.  `cargo test --workspace` and
-# `cargo clippy` both pass clean on 1.83+ stable.
+# Pin compiler and standard-library selection so contributors and CI build the
+# same sources. Upgrade this version deliberately after the workspace tests,
+# Wasm release build, interface specs, and deployment verification pass.
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 # wasm32v1-none is the current Soroban build target as of soroban-sdk 26+
 # (replaces the older wasm32-unknown-unknown target — issue #759).
 targets = ["wasm32v1-none"]
