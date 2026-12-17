@@ -173,7 +173,6 @@ Other compliance targets (`compliance_expiry`, `compliance_jurisdiction_race`,
 target, create a file under `fuzz/fuzz_targets/`, register it as a `[[bin]]` in
 `fuzz/Cargo.toml`, and list it in [FUZZING.md](FUZZING.md).
 
-
 ### Adding a fuzz target
 
 1. Add `fuzz/fuzz_targets/<target_name>.rs`. Follow the existing host-side
@@ -269,6 +268,15 @@ NETWORK=testnet IDENTITY=rwa-admin ./scripts/deploy.sh
 This funds the identity, builds, deploys and initializes all four contracts,
 approves the issuer on compliance, deploys a sample asset, and registers it.
 Copy the printed contract ids into [DEPLOYMENTS.md](DEPLOYMENTS.md).
+
+## Reviewing deployment scripts
+
+Changes under `scripts/` receive the same security review as changes under
+`contracts/**/src/`. These scripts select networks, identities, contract ids,
+and deployment arguments, so reviewers should trace untrusted inputs and shell
+expansion, verify that secrets are never printed or persisted, and check the
+failure path before approving. Keep the relevant `bash -n` and ShellCheck CI
+checks passing; never use a real mainnet identity or key in a test.
 
 ## Changelog convention
 
