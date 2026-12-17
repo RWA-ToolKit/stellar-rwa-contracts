@@ -1,5 +1,9 @@
 # Dividend Contract
 
+**Who should read this:** Integrators building distribution and claim flows,
+issuer operators funding or cancelling distributions, and auditors reviewing
+eligibility snapshots, payout accounting, and authorization rules.
+
 Distributes yield/dividends to asset-token holders in proportion to their
 holdings. An issuer funds a distribution with a payment token; each holder then
 claims their share, paid from escrow held by this contract.
