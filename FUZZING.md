@@ -76,15 +76,13 @@ Available `<target>` names:
 
 Minimum recommended CI runtime: **10 minutes per target** (`-max_total_time=600`).
 
-### CI smoke tests (issue #706)
+### CI coverage
 
-The CI workflow builds and runs every deterministic fuzz binary registered in
-`fuzz/Cargo.toml`: `compliance_batch_allowlist`, `compliance_expiry`,
-`compliance_jurisdiction_race`, `compliance_is_allowed`, and
-`asset_token_transfer_batch`. Each run is capped at 120 seconds so a stuck
-harness fails CI rather than running indefinitely. These short deterministic
-runs check that the harnesses compile and execute; they are not a replacement
-for longer fuzzing campaigns.
+The current CI workflow excludes `rwa-fuzz` from the Wasm build and does not
+run the host fuzz binaries. The deterministic harnesses can be compiled and
+run locally with the commands above. If a CI smoke job is introduced, list each
+binary explicitly, give each run a timeout, and keep those short runs separate
+from longer fuzzing campaigns.
 
 ### Asset-token transfer_batch target (issue #493)
 
