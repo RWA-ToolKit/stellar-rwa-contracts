@@ -106,6 +106,16 @@ Runs the full test suite with no network access.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local Soroban setup. Please keep
 `cargo fmt` clean — CI enforces it.
 
+## Topic guides and reference docs
+
+- [Pause policy](README-pause-policy.md)
+- [Valuation guard](README-valuation-guard.md)
+- [Compliance contract swap](README-compliance-swap.md)
+- [Authority matrix](docs/AUTHORITY_MATRIX.md)
+- [Storage TTL strategy](docs/storage-ttl-strategy.md)
+- [Contract guides](docs/)
+- [Security policy](SECURITY.md)
+
 ## Sister repos
 
 - **Web app:** https://github.com/RWA-ToolKit/stellar-rwa-web
