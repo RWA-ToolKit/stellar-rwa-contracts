@@ -131,3 +131,6 @@ MIT — see [LICENSE](LICENSE).
 
 <!-- handsoff-issue-576 -->
 - #576: dividend: test create_distribution_deadline's unauthorised caller
+
+<!-- handsoff-issue-577 -->
+- #577: dividend: test create_distribution_deadline's zero/empty input
