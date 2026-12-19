@@ -76,3 +76,22 @@ fn test_prune_expired_cost_worst_case_ceiling() {
     // docs/compliance.md recommends max_records = 10-20.
     assert!(largest_ok >= 20, "worst-case ceiling {largest_ok}");
 }
+
+/// #833: `prune_expired` must reject `max_records` outside `[1, MAX_PRUNE_BATCH]`.
+#[test]
+fn test_prune_expired_rejects_out_of_range_batch_size() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(ComplianceContract, ());
+    let client = ComplianceContractClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    client.initialize(&admin);
+
+    // Zero is rejected (no silent no-op).
+    assert!(client.try_prune_expired(&admin, &0).is_err());
+    // Above the documented ceiling is rejected.
+    assert!(client.try_prune_expired(&admin, &(MAX_PRUNE_BATCH + 1)).is_err());
+    // The bounds themselves are accepted.
+    assert!(client.try_prune_expired(&admin, &1).is_ok());
+    assert!(client.try_prune_expired(&admin, &MAX_PRUNE_BATCH).is_ok());
+}
