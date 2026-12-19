@@ -42,3 +42,23 @@ pub(crate) fn check_str(env: &Env, s: &String, min_len: u32, max_len: u32) {
         panic_err_value(env, Error::InvalidInput, (min_len, max_len, len));
     }
 }
+
+/// Minimum ledger-sequence gap enforced between consecutive valuation updates
+/// (issue #835). `MAX_VALUATION_CHANGE_BPS` bounds a single call's change, but
+/// without a cooldown an admin could chain many small calls in the same or
+/// adjacent ledgers to ramp the valuation arbitrarily. Requiring at least this
+/// many ledgers between updates turns the per-call cap into a real rate limit.
+pub(crate) const MIN_VALUATION_UPDATE_GAP_LEDGERS: u32 = 1;
+
+/// Enforce the minimum ledger-sequence gap between valuation updates
+/// (issue #835). `last_update_ledger` is the ledger sequence of the previous
+/// valuation update, if any. Panics with `Error::InvalidInput` when the current
+/// ledger is too close to the previous update.
+pub(crate) fn check_valuation_update_gap(env: &Env, last_update_ledger: Option<u32>) {
+    if let Some(last) = last_update_ledger {
+        let current = env.ledger().sequence();
+        if current.saturating_sub(last) < MIN_VALUATION_UPDATE_GAP_LEDGERS {
+            panic_err_value(env, Error::InvalidInput, (last, current));
+        }
+    }
+}
