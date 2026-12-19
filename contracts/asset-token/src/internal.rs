@@ -42,3 +42,16 @@ pub(crate) fn check_str(env: &Env, s: &String, min_len: u32, max_len: u32) {
         panic_err_value(env, Error::InvalidInput, (min_len, max_len, len));
     }
 }
+
+/// Emit a guardian-change event so off-chain monitors can alert on guardian
+/// proposals and activations (issue #832). `stage` distinguishes a pending
+/// proposal from an accepted activation; `guardian` is the address being
+/// proposed or activated (or `None` when clearing).
+pub(crate) fn emit_guardian_change(
+    env: &Env,
+    stage: soroban_sdk::Symbol,
+    guardian: Option<soroban_sdk::Address>,
+) {
+    env.events()
+        .publish((symbol_short!("guardian"), stage), guardian);
+}
