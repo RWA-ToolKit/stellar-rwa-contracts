@@ -19,3 +19,9 @@ proptest = "1.5"
 # the compliance contract it depends on.
 compliance = { path = "../compliance", features = ["testutils"] }
 asset-token = { path = "../asset-token", features = ["testutils"] }
+
+# Resource-cost baseline tests for `reclaim_unclaimed` (issue #584) are gated
+# behind this feature so the default `cargo test` run stays fast and the
+# measured CPU/memory numbers can be recorded and compared explicitly.
+[features]
+resource-cost = []

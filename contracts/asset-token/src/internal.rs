@@ -42,3 +42,25 @@ pub(crate) fn check_str(env: &Env, s: &String, min_len: u32, max_len: u32) {
         panic_err_value(env, Error::InvalidInput, (min_len, max_len, len));
     }
 }
+
+/// Snapshot of the asset-token admin and the linked compliance contract's
+/// admin, plus whether the two have drifted apart (issue #828).
+///
+/// `compliance_admin` is `None` when no compliance contract is configured, so
+/// integrators and off-chain monitors can distinguish "no compliance link"
+/// from "admins match". `drifted` is `true` only when a compliance contract is
+/// linked and its admin differs from the asset-token admin.
+///
+/// Operational runbook: rotate both admins together. Rotating the asset-token
+/// admin alone leaves the compliance admin (and its allowlist authority) live;
+/// after any admin rotation, call this view to confirm `drifted == false`.
+pub(crate) fn admin_drift(
+    asset_admin: &soroban_sdk::Address,
+    compliance_admin: Option<soroban_sdk::Address>,
+) -> (soroban_sdk::Address, Option<soroban_sdk::Address>, bool) {
+    let drifted = match &compliance_admin {
+        Some(comp) => comp != asset_admin,
+        None => false,
+    };
+    (asset_admin.clone(), compliance_admin, drifted)
+}
