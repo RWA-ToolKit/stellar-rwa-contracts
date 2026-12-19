@@ -134,3 +134,6 @@ MIT — see [LICENSE](LICENSE).
 
 <!-- handsoff-issue-577 -->
 - #577: dividend: test create_distribution_deadline's zero/empty input
+
+<!-- handsoff-issue-578 -->
+- #578: dividend: test create_distribution_deadline's event emission
