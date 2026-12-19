@@ -137,3 +137,6 @@ MIT — see [LICENSE](LICENSE).
 
 <!-- handsoff-issue-578 -->
 - #578: dividend: test create_distribution_deadline's event emission
+
+<!-- handsoff-issue-579 -->
+- #579: dividend: test create_distribution_deadline's resource cost
