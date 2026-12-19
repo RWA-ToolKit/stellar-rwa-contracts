@@ -137,3 +137,6 @@ MIT — see [LICENSE](LICENSE).
 
 <!-- handsoff-issue-583 -->
 - #583: dividend: test reclaim_unclaimed's event emission
+
+<!-- handsoff-issue-831 -->
+- #831: [Security] dividend::create_distribution_deadline allows deadline in the past
