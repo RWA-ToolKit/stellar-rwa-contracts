@@ -128,3 +128,15 @@ MIT — see [LICENSE](LICENSE).
 
 <!-- handsoff-issue-427 -->
 - #427: dividend: `claim` still pays out on a cancelled distribution because cancel leaves the snapshot in place and `claim` never checks `completed`
+
+<!-- handsoff-issue-576 -->
+- #576: dividend: test create_distribution_deadline's unauthorised caller
+
+<!-- handsoff-issue-577 -->
+- #577: dividend: test create_distribution_deadline's zero/empty input
+
+<!-- handsoff-issue-578 -->
+- #578: dividend: test create_distribution_deadline's event emission
+
+<!-- handsoff-issue-579 -->
+- #579: dividend: test create_distribution_deadline's resource cost
