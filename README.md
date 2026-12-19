@@ -128,3 +128,6 @@ MIT — see [LICENSE](LICENSE).
 
 <!-- handsoff-issue-427 -->
 - #427: dividend: `claim` still pays out on a cancelled distribution because cancel leaves the snapshot in place and `claim` never checks `completed`
+
+<!-- handsoff-issue-836 -->
+- #836: [Security] dividend::claim does not protect against claiming into a frozen/non-compliant holder address
