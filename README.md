@@ -134,3 +134,6 @@ MIT — see [LICENSE](LICENSE).
 
 <!-- handsoff-issue-582 -->
 - #582: dividend: test reclaim_unclaimed's zero/empty input
+
+<!-- handsoff-issue-583 -->
+- #583: dividend: test reclaim_unclaimed's event emission
