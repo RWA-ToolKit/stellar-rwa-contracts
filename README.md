@@ -131,3 +131,6 @@ MIT — see [LICENSE](LICENSE).
 
 <!-- handsoff-issue-580 -->
 - #580: dividend: test create_distribution_deadline's interaction with a paused or deactivated state
+
+<!-- handsoff-issue-582 -->
+- #582: dividend: test reclaim_unclaimed's zero/empty input
