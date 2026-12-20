@@ -39,6 +39,8 @@ mod test_rdj_allowance;
 
 #[cfg(test)]
 mod test_guardian_scope;
+#[cfg(test)]
+mod test_freezyyy_batch_compliance_failure;
 
 /// Cross-contract client for the compliance contract. Only the method the asset
 /// token needs is declared here, decoupling the two contracts at build time.
