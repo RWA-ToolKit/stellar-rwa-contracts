@@ -1495,6 +1495,8 @@ fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
 mod test_oracle_valuation;
 #[cfg(test)]
 mod test;
+#[cfg(test)]
+mod test_jhaydeeee_counter_u64_max;
 // Issue #768: renamed from numbered (test_558_…, etc.) to feature-named files.
 #[cfg(test)]
 mod test_assets_by_type_page_events;
