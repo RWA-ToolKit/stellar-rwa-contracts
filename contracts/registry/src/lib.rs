@@ -1524,3 +1524,5 @@ mod test_ochedev6789_issuer_page_resource_cost;
 mod test_ochedev6789_issuer_page_zero_empty;
 #[cfg(test)]
 mod test_admin_ttl_extension;
+#[cfg(test)]
+mod test_page_start_bounds;
