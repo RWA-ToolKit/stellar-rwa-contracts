@@ -174,7 +174,7 @@ mod test_jhaydeeee_transfer_batch;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[contract]
 pub struct AssetTokenContract;
@@ -981,7 +981,9 @@ impl AssetTokenContract {
     ///   guardian.
     ///
     /// # Events
-    /// Emits topic `("pause",)` with data `caller`.
+    /// Emits topic `("pause", role)` with data `caller`, where `role` is the
+    /// symbol `admin` or `guardian` (issue #844). If one address holds both
+    /// roles, `admin` is reported, since it acts with the wider authority.
     pub fn pause(env: Env, caller: Address) {
         caller.require_auth();
         // Re-read the stored metadata on every call so the authorization check
@@ -990,14 +992,18 @@ impl AssetTokenContract {
         // a pause transaction was in flight, the stale guardian is rejected
         // here rather than being honoured from a cached value.
         let mut meta = Self::metadata(&env);
-        let is_guardian = meta.guardian.as_ref() == Some(&caller);
-        if meta.admin != caller && !is_guardian {
-            panic_err(&env, Error::Unauthorized);
-        }
+        let role = if meta.admin == caller {
+            symbol_short!("admin")
+        } else if meta.guardian.as_ref() == Some(&caller) {
+            symbol_short!("guardian")
+        } else {
+            panic_err(&env, Error::Unauthorized)
+        };
         meta.paused = true;
         env.storage().instance().set(&DataKey::Metadata, &meta);
         Self::bump(&env);
-        env.events().publish((symbol_short!("pause"),), caller);
+        env.events()
+            .publish((symbol_short!("pause"), role), caller);
     }
 
     /// Resume transfers and mints. Admin only; the guardian cannot unpause.
@@ -1013,7 +1019,8 @@ impl AssetTokenContract {
     /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
     ///
     /// # Events
-    /// Emits topic `("unpause",)` with data `admin`.
+    /// Emits topic `("unpause",)` with data `admin`. No role topic is needed:
+    /// only the admin can reach this call.
     pub fn unpause(env: Env, admin: Address) {
         let mut meta = Self::require_admin(&env, &admin);
         meta.paused = false;
@@ -1493,6 +1500,8 @@ mod test_jurisdiction_cap;
 mod test_makeem_approve;
 #[cfg(test)]
 mod test_mint_batch;
+#[cfg(test)]
+mod test_pause_role;
 
 #[cfg(test)]
 mod test_admin_proposal_expiry;
