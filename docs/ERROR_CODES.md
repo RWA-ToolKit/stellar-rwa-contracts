@@ -12,21 +12,26 @@ Defined in the `Error` enum of the asset-token contract and raised via `panic_er
 
 | Variant | Code | Meaning |
 | --- | --- | --- |
-| `AlreadyInitialized` | 1 | Contract has already been initialized and cannot be initialized again. |
+| `AlreadyInitialized` | 1 | `initialize` was already called. |
 | `NotInitialized` | 2 | Contract has not been initialized yet; call `initialize` first. |
-| `Unauthorized` | 3 | Caller is not authorized to perform this operation. |
-| `InsufficientBalance` | 4 | Source account does not hold enough tokens for the transfer or burn. |
-| `InsufficientAllowance` | 5 | Spender's allowance is lower than the requested transfer amount. |
-| `InvalidAmount` | 6 | Amount is zero, negative, or otherwise outside the allowed range. |
-| `AccountFrozen` | 7 | The source or destination account is frozen and cannot move tokens. |
-| `ContractPaused` | 8 | The contract is paused; token operations are temporarily disabled. |
-| `InvalidRecipient` | 9 | Destination address is invalid or not permitted (e.g. self-transfer where disallowed). |
-| `Overflow` | 10 | Arithmetic operation overflowed the token's numeric bounds. |
-| `Underflow` | 11 | Arithmetic operation underflowed the token's numeric bounds. |
-| `AllowanceExpired` | 12 | The allowance has passed its expiration ledger and is no longer valid. |
-| `NotApproved` | 13 | No active approval exists for the requested spender/amount. |
-| `InvalidDecimals` | 14 | Configured decimals value is outside the supported range. |
-| `SupplyCapExceeded` | 15 | Minting would push total supply above the configured cap. |
+| `Unauthorized` | 3 | Caller does not hold the role this call requires. |
+| `InsufficientBalance` | 4 | The unfrozen balance is lower than the amount to move, burn or freeze. |
+| `InvalidAmount` | 5 | Amount is zero or negative, or a supply, valuation or allowance is negative. |
+| `Paused` | 6 | The token is paused. |
+| `SenderNotCompliant` | 7 | The sender fails the compliance gate. Call `check_eligibility` for the reason. |
+| `RecipientNotCompliant` | 8 | The recipient fails the compliance gate. Call `check_eligibility` for the reason. |
+| `Overflow` | 9 | Arithmetic exceeded the `i128` range. |
+| `InvalidInput` | 10 | A metadata string has an invalid length, or an approval expires in the past. |
+| `InvalidCompliance` | 11 | The new compliance contract does not approve the admin. |
+| `NoPendingAdmin` | 12 | There is no admin proposal to accept or cancel. |
+| `InsufficientAllowance` | 13 | The allowance is missing, expired or lower than the amount. |
+| `ValuationChangeTooLarge` | 14 | One `update_valuation` call moves the value by more than 50%. |
+| `JurisdictionCapExceeded` | 15 | The recipient's jurisdiction would exceed its holding cap. |
+| `AdminProposalExpired` | 16 | The admin proposal has lapsed and must be made again. |
+
+Codes 7 and 8 do not say *why* a party was refused, and no event can, because a
+failed call emits none. See
+[Why was a transfer rejected?](asset-token.md#why-was-a-transfer-rejected-issue-849).
 
 ## Compliance
 
