@@ -32,6 +32,7 @@ use soroban_sdk::{
 };
 
 mod internal;
+mod makeem_version;
 mod makeem_simulate;
 use internal::{check_str, panic_err};
 
