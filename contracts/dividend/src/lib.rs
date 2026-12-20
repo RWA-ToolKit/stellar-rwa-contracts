@@ -43,6 +43,9 @@
 #[cfg(test)]
 extern crate std;
 
+#[cfg(test)]
+mod test_rdj_same_payment_token;
+
 use rwa_common::AssetMetadata;
 use soroban_sdk::{
     contract, contractclient, contracterror, contractimpl, contracttype, symbol_short, Address,
