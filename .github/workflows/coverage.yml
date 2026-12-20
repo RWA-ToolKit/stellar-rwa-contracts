@@ -1,0 +1,49 @@
+name: Coverage
+
+# Enforces a line-coverage floor (issue #891). The report-only `coverage` job in
+# ci.yml stays as is; this workflow adds the threshold. See docs/coverage.md.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  coverage-threshold:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Reads rust-toolchain.toml, same as ci.yml.
+      - name: Install Rust
+        run: rustup show
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-coverage-threshold-${{ hashFiles('**/Cargo.lock') }}
+
+      # --exclude rwa-fuzz: the fuzz crate is not a contract and has its own
+      # dependency constraints. Threshold is unmeasured; tune in docs/coverage.md.
+      - name: Check line coverage floor
+        run: cargo llvm-cov --workspace --exclude rwa-fuzz --fail-under-lines 50 --summary-only
+
+      - name: Generate lcov report
+        run: cargo llvm-cov report --lcov --output-path lcov.info
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: lcov
+          path: lcov.info
