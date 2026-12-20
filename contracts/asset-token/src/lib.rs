@@ -1488,6 +1488,8 @@ impl AssetTokenContract {
 #[cfg(test)]
 mod test_frozen_balance;
 #[cfg(test)]
+mod test_freezyyy_supply_invariant;
+#[cfg(test)]
 mod test_jurisdiction_cap;
 #[cfg(test)]
 mod test_makeem_approve;
