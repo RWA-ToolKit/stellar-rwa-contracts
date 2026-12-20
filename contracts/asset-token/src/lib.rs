@@ -32,6 +32,7 @@ use soroban_sdk::{
 };
 
 mod internal;
+mod makeem_simulate;
 use internal::{check_str, panic_err};
 
 #[cfg(test)]
@@ -1493,6 +1494,8 @@ mod test_jurisdiction_cap;
 mod test_makeem_approve;
 #[cfg(test)]
 mod test_mint_batch;
+#[cfg(test)]
+mod test_makeem_simulate;
 
 #[cfg(test)]
 mod test_admin_proposal_expiry;
