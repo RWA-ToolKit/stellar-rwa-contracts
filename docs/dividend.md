@@ -19,6 +19,55 @@ token is stored as `Distribution.payment_token`, is the token escrowed at
 creation, and is the token transferred on every `claim`. Cross-token payouts are
 covered end to end by `test_cross_token_distribution_end_to_end`.
 
+## Known limitation: one payment token per distribution (issue #918)
+
+A distribution pays out in exactly one token. An issuer who wants to pay one
+dividend event partly in a stablecoin and partly in another asset (say 70% USDC
+and 30% EURC) creates **one distribution per payment token**. A single
+distribution holding a `payment_tokens: Vec<(Address, i128)>` was considered
+and deliberately not adopted:
+
+- **One token's failure would block the others.** Each claim would transfer
+  every token in turn, so a holder who cannot receive one of them (no
+  trustline, or a frozen or deauthorized SAC balance) could not claim the rest
+  either. With separate distributions, a failed claim in one token leaves the
+  holder's other claims unaffected.
+- **Claim cost grows with the number of tokens.** Every claim would make one
+  cross-contract transfer per token, on top of the per-claim cost described in
+  [Holder-snapshot scaling limits](#holder-snapshot-scaling-limits-issue-429).
+- **It changes the stored `Distribution` layout.** `total_amount`,
+  `distributed` and `payment_token` would all become per-token, along with
+  reclaim, cancel and the events. That is an incompatible storage and ABI
+  change for a case that separate records already cover.
+
+### Splitting one dividend across several tokens
+
+1. Create one distribution per payment token, passing the **same** `eligible`
+   snapshot and the same `deadline` to each. Each holder's share is computed
+   independently against the identical snapshot, so every holder receives the
+   same proportion of each token's amount.
+2. Rounding dust (see [Rounding & dust](#rounding--dust-issue-4)) is per
+   distribution, so a split leaves at most `N - 1` units of dust per token,
+   not per event.
+3. Holders claim each distribution separately; `claimable` reports their
+   share of each.
+
+**Atomicity.** A Soroban transaction carries a single contract invocation, so
+the distributions are created in separate transactions. If a later one fails
+(for example, insufficient balance of the second token), the earlier ones are
+already funded. Cancel them before any claim (see
+[Cancellation event](#cancellation-event-issue-588)) or retry the failed one.
+Check the admin's balance of every token before starting.
+
+**Reporting.** The distributions share an `asset_token`, so they appear
+together, with consecutive ids, in `get_distributions_for_asset`. Record which
+ids form one dividend event off-chain, or create them back to back so they share
+a creation ledger.
+
+Revisit this if issuers routinely split payouts across more than two tokens, or
+need the split to be all-or-nothing on chain. That would call for a wrapper
+contract that creates and funds the per-token distributions in one invocation.
+
 ## Proportional formula
 
 At claim time a holder can claim:
