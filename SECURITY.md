@@ -30,6 +30,52 @@ through the private channel above.
 If you have not received an initial response within the target, please add a
 comment on your advisory to ping the maintainers again.
 
+## Severity Classification
+
+Severity is based on impact and on how realistic the attack is. The examples are
+illustrative, and the maintainers set the final severity during the initial
+assessment. Please include your own estimate and reasoning in the report.
+
+| Severity | Definition | Examples in these contracts |
+|----------|------------|-----------------------------|
+| **Critical** | Direct theft, permanent loss or unauthorized creation of assets, or takeover of a contract, without a privileged key | Minting `asset-token` supply without admin authorization; moving another holder's balance without their authorization or allowance; draining `dividend` escrow or claiming twice; becoming admin without being the accepted nominee |
+| **High** | Bypass of a core control, or funds locked or frozen for a long time, without a privileged key | Transferring to or from an address that `compliance` rejects; transferring while the token is paused; making a funded distribution permanently unclaimable for eligible holders |
+| **Medium** | Incorrect state or loss of availability with limited or recoverable impact, or an attack that needs unusual conditions | Corrupting `registry` total value locked or valuations; making a public entry point exceed transaction limits through attacker-controlled growth; a delegated role such as the guardian or oracle acting beyond its documented scope |
+| **Low** | Minor impact with no loss of funds or control | Missing or misleading events; a wrong error code; documentation that could lead an integrator to an unsafe setup |
+
+Behaviour that the documentation describes as an admin power, such as an admin
+minting tokens, is not a vulnerability in itself. A way for someone else to use
+that power is. For a leaked admin key, see the
+[incident response procedure](docs/admin-handover.md#if-the-current-admin-key-is-compromised).
+
+## Bug Bounty
+
+**There is currently no paid bug bounty programme.** The project has not
+announced rewards for any severity and is not listed on a bug bounty platform.
+Please do not expect payment for a report. The severity levels above are used to
+prioritise fixes and do not imply a reward.
+
+The response timeline and [safe harbor](#safe-harbor) apply to every good-faith
+report regardless.
+
+### Proposal: future bounty programme (not in effect)
+
+> **Proposal only, awaiting a maintainer decision.** Nothing in this subsection
+> is an offer, and no platform has been selected or contacted.
+
+If the maintainers decide to fund a programme, they would need to settle:
+
+- **Tiers.** Rewards could follow the severity levels above, from Critical down
+  to Low. Amounts, currency and total budget are deliberately not suggested here.
+- **Platform.** Either a hosted platform (Immunefi and HackenProof are two that
+  cover smart contracts) or payments managed by the maintainers.
+- **Scope and timing.** For example, whether rewards start only with a Mainnet
+  deployment, since only Testnet contracts are published today.
+- **Rules.** Eligibility, duplicate reports, proof-of-concept requirements and
+  who approves payment.
+
+A programme takes effect only when this section is updated to announce it.
+
 ## Scope
 
 - Smart contracts in `contracts/`
