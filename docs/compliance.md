@@ -194,6 +194,21 @@ Return the minimum holding period (ledgers) for `holder`, or `None`.
 ### `get_first_acquired_ledger(holder) -> Option<u64>`
 Return the first-acquisition ledger for `holder`, or `None`.
 
+### `set_jurisdiction_holding_period(admin, jurisdiction, min_ledgers: u64)`
+Set or clear (`0`) a minimum holding period for every holder whose KYC record
+is in `jurisdiction` (issue #907), e.g. different lock-ups for Reg D and Reg S
+investors. The code is normalized like `block_jurisdiction`. A holder's own
+`set_min_holding_period` value always takes precedence, shorter or longer.
+Emits `jurhld` with `(jurisdiction, min_ledgers)`. Admin only.
+Errors: `Unauthorized`, `NotInitialized`, `InvalidJurisdiction`.
+
+### `get_jurisdiction_holding_period(jurisdiction) -> Option<u64>`
+The period configured for a jurisdiction, or `None`.
+
+### `get_effective_holding_period(holder) -> Option<u64>`
+The period `is_allowed` enforces for `holder`: their own period if set,
+otherwise their KYC jurisdiction's, otherwise `None`.
+
 ## Minimum holding period (issue #454)
 
 A **minimum holding period** enforces a per-address lock-up: a holder cannot

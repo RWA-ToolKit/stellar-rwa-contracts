@@ -42,6 +42,20 @@ pub struct AssetEntry {
     pub active: bool,
 }
 
+/// Per-asset-type aggregate returned by
+/// [`RegistryContract::get_type_summary`] (issue #905).
+#[contracttype]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypeSummary {
+    /// Assets ever registered with this type, including deactivated ones.
+    pub asset_count: u64,
+    /// Currently active assets of this type.
+    pub active_count: u64,
+    /// Sum of the valuations of the active assets of this type, in USD cents.
+    /// Summed over every type this equals [`RegistryContract::total_value_locked`].
+    pub total_valuation: i128,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -57,6 +71,10 @@ enum DataKey {
     IssuerIndex(Address),
     TypeIndex(String),
     TotalValuation,
+    /// Running [`TypeSummary`] per asset type, maintained alongside
+    /// `TotalValuation` (issue #905). Absent for a type registered before
+    /// this key existed until `backfill_type_summary` is called for it.
+    TypeSummary(String),
     /// Reverse index from token contract address to its registered asset id,
     /// used to reject double-registration of the same token contract
     /// (issue #308: duplicate registration would double-count in TVL).
@@ -129,7 +147,7 @@ pub const MAX_ASSET_TYPE_LEN: u32 = 32;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Minimal client interface to an asset-token contract, used by the registry
 /// to look up an asset's admin for authorization checks.
@@ -336,6 +354,14 @@ impl RegistryContract {
             .persistent()
             .get(&type_key)
             .unwrap_or_else(|| Vec::new(&env));
+        update_type_summary(&env, &entry.asset_type, type_ids.is_empty(), |summary| {
+            summary.asset_count += 1;
+            summary.active_count += 1;
+            summary.total_valuation = summary
+                .total_valuation
+                .checked_add(entry.valuation)
+                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
+        });
         type_ids.push_back(id);
         env.storage().persistent().set(&type_key, &type_ids);
         env.storage().persistent().extend_ttl(
@@ -676,6 +702,13 @@ impl RegistryContract {
         env.storage()
             .instance()
             .set(&DataKey::TotalValuation, &new_tvl);
+        update_type_summary(&env, &entry.asset_type, false, |summary| {
+            summary.active_count = summary.active_count.saturating_sub(1);
+            summary.total_valuation = summary
+                .total_valuation
+                .checked_sub(entry.valuation)
+                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
+        });
         bump(&env);
         env.events()
             .publish((symbol_short!("deactvate"),), asset_id);
@@ -869,6 +902,13 @@ impl RegistryContract {
         env.storage()
             .instance()
             .set(&DataKey::TotalValuation, &new_tvl);
+        update_type_summary(&env, &entry.asset_type, false, |summary| {
+            summary.active_count += 1;
+            summary.total_valuation = summary
+                .total_valuation
+                .checked_add(entry.valuation)
+                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
+        });
         bump(&env);
         env.events()
             .publish((symbol_short!("reactvate"),), asset_id);
@@ -904,6 +944,80 @@ impl RegistryContract {
             .instance()
             .get(&DataKey::TotalValuation)
             .unwrap_or(0)
+    }
+
+    /// Asset count, active count and total active valuation for one asset
+    /// type (issue #905), so dashboards can break TVL down by type without
+    /// paging through [`Self::get_assets_by_type_page`].
+    ///
+    /// Maintained incrementally on register/deactivate/reactivate/valuation
+    /// updates, so this is a single storage read.  For a type registered
+    /// before this view existed, and not yet backfilled with
+    /// [`Self::backfill_type_summary`], the summary is computed from the
+    /// type's assets instead, which costs one read per asset.
+    ///
+    /// # Parameters
+    /// - `asset_type`: Exact canonical asset-type string (byte-exact, as in
+    ///   [`Self::get_assets_by_type`]).  An unknown type returns all zeros.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn get_type_summary(env: Env, asset_type: String) -> TypeSummary {
+        let key = DataKey::TypeSummary(asset_type.clone());
+        if let Some(summary) = env.storage().persistent().get(&key) {
+            env.storage().persistent().extend_ttl(
+                &key,
+                INSTANCE_LIFETIME_THRESHOLD,
+                INSTANCE_BUMP_AMOUNT,
+            );
+            return summary;
+        }
+        compute_type_summary(&env, &asset_type)
+    }
+
+    /// Compute and store the running summary for a type registered before
+    /// [`Self::get_type_summary`] existed (issue #905). Admin only.
+    ///
+    /// Until this runs, writes to such a type leave its summary absent and
+    /// `get_type_summary` recomputes it on every call.  Reads every asset of
+    /// the type once, so a type with more assets than fit in one invocation's
+    /// footprint cannot be backfilled.  Calling it again recomputes the
+    /// summary from scratch, which also repairs any drift.
+    ///
+    /// # Parameters
+    /// - `admin`: Current admin address.  Must authorize the call.
+    /// - `asset_type`: Exact canonical asset-type string.
+    ///
+    /// # Authority
+    /// `admin` must be the stored admin and must sign the transaction.
+    ///
+    /// # Errors
+    /// - [`Error::NotInitialized`] — contract not yet initialized.
+    /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
+    ///
+    /// # Events
+    /// Emits topic `("typesum", asset_type)` with data
+    /// `(asset_count, active_count, total_valuation)`.
+    pub fn backfill_type_summary(env: Env, admin: Address, asset_type: String) -> TypeSummary {
+        Self::require_admin(&env, &admin);
+        let summary = compute_type_summary(&env, &asset_type);
+        store_type_summary(&env, &asset_type, &summary);
+        bump(&env);
+        env.events().publish(
+            (symbol_short!("typesum"), asset_type),
+            (
+                summary.asset_count,
+                summary.active_count,
+                summary.total_valuation,
+            ),
+        );
+        summary
     }
 
     /// Total number of registered assets, including deactivated ones.
@@ -1404,6 +1518,63 @@ fn bump(env: &Env) {
         .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 }
 
+/// Apply `change` to the stored summary of `asset_type` (issue #905).
+///
+/// When no summary is stored yet, one is started from zero only if
+/// `is_new_type` (the type had no assets before this write).  Otherwise the
+/// type predates the summary and is left absent until
+/// `backfill_type_summary` runs, rather than storing a partial total.
+fn update_type_summary(
+    env: &Env,
+    asset_type: &String,
+    is_new_type: bool,
+    change: impl FnOnce(&mut TypeSummary),
+) {
+    let key = DataKey::TypeSummary(asset_type.clone());
+    let mut summary: TypeSummary = match env.storage().persistent().get(&key) {
+        Some(summary) => summary,
+        None if is_new_type => TypeSummary::default(),
+        None => return,
+    };
+    change(&mut summary);
+    store_type_summary(env, asset_type, &summary);
+}
+
+fn store_type_summary(env: &Env, asset_type: &String, summary: &TypeSummary) {
+    let key = DataKey::TypeSummary(asset_type.clone());
+    env.storage().persistent().set(&key, summary);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+}
+
+/// Summary of `asset_type` computed from its assets (one read per asset).
+fn compute_type_summary(env: &Env, asset_type: &String) -> TypeSummary {
+    let mut summary = TypeSummary::default();
+    let ids: Vec<u64> = env
+        .storage()
+        .persistent()
+        .get(&DataKey::TypeIndex(asset_type.clone()))
+        .unwrap_or_else(|| Vec::new(env));
+    for id in ids.iter() {
+        if let Some(entry) = env
+            .storage()
+            .persistent()
+            .get::<_, AssetEntry>(&DataKey::Asset(id))
+        {
+            summary.asset_count += 1;
+            if entry.active {
+                summary.active_count += 1;
+                summary.total_valuation = summary
+                    .total_valuation
+                    .checked_add(entry.valuation)
+                    .unwrap_or_else(|| panic_err(env, Error::Overflow));
+            }
+        }
+    }
+    summary
+}
+
 fn panic_err(env: &Env, error: Error) -> ! {
     soroban_sdk::panic_with_error!(env, error)
 }
@@ -1482,6 +1653,13 @@ fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
         env.storage()
             .instance()
             .set(&DataKey::TotalValuation, &new_tvl);
+        update_type_summary(env, &entry.asset_type, false, |summary| {
+            summary.total_valuation = summary
+                .total_valuation
+                .checked_sub(old_valuation)
+                .and_then(|v| v.checked_add(new_valuation))
+                .unwrap_or_else(|| panic_err(env, Error::Overflow));
+        });
     }
 
     bump(env);
@@ -1493,6 +1671,8 @@ fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
 
 #[cfg(test)]
 mod test_oracle_valuation;
+#[cfg(test)]
+mod test_type_summary;
 #[cfg(test)]
 mod test;
 // Issue #768: renamed from numbered (test_558_…, etc.) to feature-named files.
