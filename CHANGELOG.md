@@ -9,7 +9,17 @@ the full convention; CI flags contract changes that do not update this file.
 
 ## [Unreleased]
 
+### Added
+- **asset-token**: `check_eligibility(addresses)` returns why each address passes or fails the compliance gate, since a failed transfer's events are rolled back and codes #7/#8 cannot carry a reason. Error codes and transfer costs are unchanged. `VERSION` is now 2 (#849).
+- **compliance**: `eligibility_of(address)` returns an `Eligibility` reason (not registered, suspended, KYC expired, jurisdiction blocked, holding period active) that always agrees with `is_allowed`. `VERSION` is now 4 (#849).
+- **fuzz**: `asset_token_compliance` drives the real asset-token and compliance contracts together against an independent model (#846).
+- **ci**: `check_authority_matrix.py` compares `docs/AUTHORITY_MATRIX.md` with the `require_auth` call sites, including state-changing functions without authorization, stale rows and truncated sources; the CI step that was meant to do this passed an option the script did not support (#843).
+
+### Changed
+- **asset-token**: the `pause` event has a second topic, `admin` or `guardian`, naming the role that paused. The first topic and the data are unchanged; RPC filters that match exactly one topic need a trailing `*` or `**` (#844).
+
 ### Fixed
+- **docs**: the asset-token table in `ERROR_CODES.md` listed codes the contract never had; it now matches the `Error` enum (#849).
 - **build**: restored the workspace build and CI, which had been red on `main`: Cargo.lock held `ed25519-dalek` 3.0 (Dependabot #790) against the documented `=2.2` pin, breaking `soroban-env-host`; `fuzz` required `arbitrary` 1.4, which soroban-sdk 26 (`~1.3.0`) cannot resolve; `rwa-common::check_str` named a nonexistent `soroban_sdk::contracterror::ContractError` bound (now `Into<soroban_sdk::Error>`); test files used pre-SDK-26 event and `try_` result APIs, had an unclosed test and a duplicate test name, and were not `cargo fmt` clean. Tests for `update_valuations_batch`, `withdraw_unclaimed` and `suspend_batch`/`reinstate_batch`/`remove_batch` were removed because those functions are not in the contracts (the #735 entry below describes an unmerged change).
 - **build**: `dividend` and `registry` link as Wasm again: `AssetMetadata` moved to `rwa-common` (re-exported by `asset-token`, same XDR) so they no longer link asset-token's exported functions (duplicate symbols); CI's Wasm build excludes the std-only `rwa-fuzz` crate.
 - **registry**: `deactivate_asset`/`reactivate_asset` called by a non-admin now fail with `Error::Unauthorized` as documented when the asset's token is not an asset-token contract, instead of a host storage error.
