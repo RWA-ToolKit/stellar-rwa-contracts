@@ -571,7 +571,8 @@ impl RegistryContract {
     ///
     /// # Parameters
     /// - `start_id`: First asset id to include (inclusive). Values below 1 are
-    ///   treated as 1.
+    ///   treated as 1. A value above the highest assigned id returns an empty
+    ///   `Vec` after a single counter read, without any asset lookups.
     /// - `limit`: Maximum number of assets to return; clamped to
     ///   [`MAX_PAGE_SIZE`]. A value of `0` returns an empty `Vec`.
     ///
@@ -593,8 +594,15 @@ impl RegistryContract {
         let counter: u64 = env.storage().instance().get(&DataKey::Counter).unwrap_or(0);
         let mut out = Vec::new(&env);
         let start = start_id.max(1);
+        // Ids are 1-based, so `start == counter` is the last asset and only
+        // `start > counter` is out of range (issue #839).
+        if start > counter || limit == 0 {
+            return out;
+        }
         let capped_limit = limit.min(MAX_PAGE_SIZE);
-        let end = start.saturating_add(capped_limit as u64).min(counter + 1);
+        let end = start
+            .saturating_add(capped_limit as u64)
+            .min(counter.saturating_add(1));
         let mut id = start;
         while id < end {
             if let Some(entry) = env.storage().persistent().get(&DataKey::Asset(id)) {
@@ -1000,7 +1008,8 @@ impl RegistryContract {
     /// # Parameters
     /// - `start_index`: Zero-based index of the first asset to return. The
     ///   corresponding asset id is `start_index + 1`. An index at or beyond
-    ///   the total count returns an empty `Vec`.
+    ///   the total count (up to `u32::MAX`) returns an empty `Vec` after a
+    ///   single counter read, without any asset lookups.
     /// - `page_size`: Maximum number of entries to return. Clamped to
     ///   [`MAX_PAGE_SIZE`]; a value of `0` (or above the cap) is treated as
     ///   [`MAX_PAGE_SIZE`].
@@ -1021,7 +1030,9 @@ impl RegistryContract {
     /// None.
     pub fn get_assets_page(env: Env, start_index: u32, page_size: u32) -> Vec<AssetEntry> {
         let counter: u64 = env.storage().instance().get(&DataKey::Counter).unwrap_or(0);
-        if counter == 0 {
+        // `start_index` is zero-based, so `start_index == counter` is already
+        // one past the last asset. Also covers the empty registry (issue #839).
+        if start_index as u64 >= counter {
             return Vec::new(&env);
         }
         let capped = if page_size == 0 || page_size > MAX_PAGE_SIZE {
@@ -1032,9 +1043,6 @@ impl RegistryContract {
         // Registry ids are 1-based and contiguous (no gaps after deactivation).
         // Convert zero-based start_index to a 1-based id.
         let start_id: u64 = (start_index as u64).saturating_add(1);
-        if start_id > counter {
-            return Vec::new(&env);
-        }
         let mut out = Vec::new(&env);
         let end_id = start_id
             .saturating_add(capped as u64)
