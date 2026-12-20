@@ -53,6 +53,15 @@ and reports total value locked (TVL).
   full registry by calling again with `start_id + <count returned>`. A small
   registry that fits in one page keeps working with a single call
   (`start_id = 1`, a large `limit`).
+- `get_assets_modified_since(since_ledger, offset, limit) -> Vec<AssetChange>` —
+  assets registered, deactivated, reactivated or revalued at or after
+  `since_ledger`, oldest change first, each once with its `modified_ledger`
+  (issue #922). For incremental sync, poll again with the largest
+  `modified_ledger` seen (inclusive) and dedupe by id. `limit` is capped at
+  `MAX_MODIFIED_PAGE_SIZE` (30) to stay within the per-call footprint. Assets
+  not written since this shipped report their `created_at`.
+- `get_asset_last_modified(asset_id) -> u32` — ledger of the asset's last
+  change; `AssetNotFound` if there is no such asset.
 - `deactivate_asset(admin, asset_id)` — admin auth; sets `active=false`;
   removes the asset's valuation from `total_value_locked()`. No-op (no event)
   if the asset is already inactive.

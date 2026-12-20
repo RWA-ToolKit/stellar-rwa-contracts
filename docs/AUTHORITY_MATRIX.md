@@ -85,6 +85,8 @@ any caller — no auth gate, no privileged check:
 | `pause` | Admin **or** Guardian | `Error::Unauthorized` (#3) if the caller is neither the stored admin nor the stored guardian. The guardian is permitted to call **only** `pause`; every other admin-only function below rejects a guardian-only signature with `Error::Unauthorized` (#3). See `test_guardian_scope.rs`. |
 | `unpause` | Admin | `Error::Unauthorized` (#3); a guardian-only signature is rejected |
 | `update_valuation` | Admin | `Error::Unauthorized` (#3); a guardian-only signature is rejected |
+| `override_valuation` | Admin | `Error::Unauthorized` (#3) |
+| `set_valuation_cooldown` | Admin | `Error::Unauthorized` (#3) |
 | `set_compliance` | Admin | `Error::Unauthorized` (#3); a guardian-only signature is rejected |
 | `set_guardian` | Admin | `Error::Unauthorized` (#3); a guardian-only signature is rejected (the guardian cannot rotate itself) |
 | `propose_admin` | Admin | `Error::Unauthorized` (#3); a guardian-only signature is rejected |

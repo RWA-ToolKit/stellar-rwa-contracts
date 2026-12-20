@@ -96,6 +96,11 @@ enum DataKey {
     /// status so a partial freeze does not affect KYC approval.
     FrozenBalance(Address),
     Allowance(Address, Address),
+    /// Minimum ledger gap between successive `update_valuation` calls
+    /// (issue #921). Absent means no cooldown.
+    ValuationCooldown,
+    /// Ledger sequence of the last successful valuation change (issue #921).
+    LastValuationLedger,
 }
 
 /// SEP-41 allowance record: amount plus the ledger sequence it expires at.
@@ -132,6 +137,10 @@ pub enum Error {
     /// `accept_admin` was called after the pending admin proposal expired
     /// (issue #671). The current admin must re-propose.
     AdminProposalExpired = 16,
+    /// `update_valuation` was called before the configured minimum ledger
+    /// gap since the previous valuation change had elapsed (issue #921).
+    /// Wait, or use `override_valuation` for an urgent correction.
+    ValuationCooldownActive = 17,
 }
 
 #[cfg(test)]
@@ -161,6 +170,11 @@ const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 const MAX_VALUATION_CHANGE_BPS: i128 = 5_000;
 const BPS_DENOMINATOR: i128 = 10_000;
 
+/// Upper bound for the valuation cooldown (issue #921): 30 days of ledgers.
+/// A longer gap would mostly lock the admin out of routine re-appraisals and
+/// push every change through `override_valuation`, defeating the point.
+pub const MAX_VALUATION_COOLDOWN_LEDGERS: u32 = 30 * DAY_IN_LEDGERS;
+
 /// Number of ledgers a pending admin proposal stays acceptable (issue #671).
 /// After this many ledgers have elapsed since `propose_admin`, `accept_admin`
 /// rejects the proposal with [`Error::AdminProposalExpired`] and the current
@@ -174,7 +188,7 @@ mod test_jhaydeeee_transfer_batch;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[contract]
 pub struct AssetTokenContract;
@@ -1084,6 +1098,13 @@ impl AssetTokenContract {
     /// compare against.  Larger re-appraisals must be phased across multiple
     /// calls.
     ///
+    /// Because the cap is per call, repeated calls could otherwise compound it
+    /// (two calls can move the value 125%).  When a cooldown is configured
+    /// with [`Self::set_valuation_cooldown`], a call within that many ledgers
+    /// of the previous valuation change is rejected, turning the cap into a
+    /// rate limit (issue #921).  [`Self::override_valuation`] skips the
+    /// cooldown for urgent corrections.
+    ///
     /// This updates only the token metadata.  If this token is also registered
     /// in the registry, the registry's valuation is an independent snapshot
     /// from registration and is **not** updated by this call.  Use a separate
@@ -1104,13 +1125,125 @@ impl AssetTokenContract {
     ///   previous valuation.
     /// - [`Error::Overflow`] — overflow while computing the allowed change
     ///   threshold.
+    /// - [`Error::ValuationCooldownActive`] — a cooldown is configured and
+    ///   fewer ledgers than it have passed since the last valuation change.
     ///
     /// # Events
     /// Emits topic `("valuation",)` with data `(old_valuation, new_valuation)`.
     pub fn update_valuation(env: Env, admin: Address, new_valuation: i128) {
-        let mut meta = Self::require_admin(&env, &admin);
+        let meta = Self::require_admin(&env, &admin);
+        if Self::cooldown_remaining(&env) > 0 {
+            panic_err(&env, Error::ValuationCooldownActive);
+        }
+        let old_valuation = Self::apply_valuation(&env, meta, new_valuation);
+        env.events().publish(
+            (symbol_short!("valuation"),),
+            (old_valuation, new_valuation),
+        );
+    }
+
+    /// Update the valuation without waiting for the cooldown, for an urgent
+    /// correction (issue #921). Admin only.
+    ///
+    /// The per-call 50% cap still applies, and the change restarts the
+    /// cooldown.  It emits its own event topic so monitoring can tell an
+    /// override apart from a routine update and alert on it.
+    ///
+    /// # Parameters
+    /// - `admin`: Current admin address.  Must authorize the call.
+    /// - `new_valuation`: New USD-cent valuation.  Must be ≥ 0.
+    ///
+    /// # Authority
+    /// `admin` must be the stored admin and must sign the transaction.
+    ///
+    /// # Errors
+    /// Same as [`Self::update_valuation`], except never
+    /// [`Error::ValuationCooldownActive`].
+    ///
+    /// # Events
+    /// Emits topic `("valovrd",)` with data `(old_valuation, new_valuation)`.
+    pub fn override_valuation(env: Env, admin: Address, new_valuation: i128) {
+        let meta = Self::require_admin(&env, &admin);
+        let old_valuation = Self::apply_valuation(&env, meta, new_valuation);
+        env.events().publish(
+            (symbol_short!("valovrd"),),
+            (old_valuation, new_valuation),
+        );
+    }
+
+    /// Set the minimum number of ledgers between successive
+    /// [`Self::update_valuation`] calls (issue #921). Admin only.
+    ///
+    /// `0` turns the cooldown off (the default).  At about 5 seconds per
+    /// ledger, `17_280` is one day.
+    ///
+    /// # Parameters
+    /// - `admin`: Current admin address.  Must authorize the call.
+    /// - `ledgers`: Minimum gap, `0..=MAX_VALUATION_COOLDOWN_LEDGERS`.
+    ///
+    /// # Authority
+    /// `admin` must be the stored admin and must sign the transaction.
+    ///
+    /// # Errors
+    /// - [`Error::NotInitialized`] — contract not yet initialized.
+    /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
+    /// - [`Error::InvalidInput`] — `ledgers` exceeds
+    ///   `MAX_VALUATION_COOLDOWN_LEDGERS`.
+    ///
+    /// # Events
+    /// Emits topic `("valcool",)` with data `(old_ledgers, new_ledgers)`.
+    pub fn set_valuation_cooldown(env: Env, admin: Address, ledgers: u32) {
+        Self::require_admin(&env, &admin);
+        if ledgers > MAX_VALUATION_COOLDOWN_LEDGERS {
+            panic_err(&env, Error::InvalidInput);
+        }
+        let old = Self::valuation_cooldown(&env);
+        if ledgers == 0 {
+            env.storage().instance().remove(&DataKey::ValuationCooldown);
+        } else {
+            env.storage()
+                .instance()
+                .set(&DataKey::ValuationCooldown, &ledgers);
+        }
+        Self::bump(&env);
+        env.events()
+            .publish((symbol_short!("valcool"),), (old, ledgers));
+    }
+
+    /// The configured minimum ledger gap between valuation updates; `0` when
+    /// there is no cooldown (issue #921).
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    pub fn get_valuation_cooldown(env: Env) -> u32 {
+        Self::valuation_cooldown(&env)
+    }
+
+    /// Ledger sequence of the last valuation change made through
+    /// [`Self::update_valuation`] or [`Self::override_valuation`], or `None`
+    /// if there has been none since this feature shipped (issue #921).
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    pub fn get_last_valuation_ledger(env: Env) -> Option<u32> {
+        env.storage().instance().get(&DataKey::LastValuationLedger)
+    }
+
+    /// Ledgers left until [`Self::update_valuation`] is accepted again: `0`
+    /// when it can be called now (issue #921).
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    pub fn valuation_cooldown_remaining(env: Env) -> u32 {
+        Self::cooldown_remaining(&env)
+    }
+
+    /// Shared body of `update_valuation` / `override_valuation`: checks the
+    /// value and the per-call cap, stores it, and records the ledger. Returns
+    /// the previous valuation.
+    fn apply_valuation(env: &Env, mut meta: AssetMetadata, new_valuation: i128) -> i128 {
         if new_valuation < 0 {
-            panic_err(&env, Error::InvalidAmount);
+            panic_err(env, Error::InvalidAmount);
         }
         let old_valuation = meta.valuation;
         if old_valuation > 0 {
@@ -1118,18 +1251,43 @@ impl AssetTokenContract {
             let max_change = old_valuation
                 .checked_mul(MAX_VALUATION_CHANGE_BPS)
                 .and_then(|v| v.checked_div(BPS_DENOMINATOR))
-                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
+                .unwrap_or_else(|| panic_err(env, Error::Overflow));
             if diff > max_change {
-                panic_err(&env, Error::ValuationChangeTooLarge);
+                panic_err(env, Error::ValuationChangeTooLarge);
             }
         }
         meta.valuation = new_valuation;
         env.storage().instance().set(&DataKey::Metadata, &meta);
-        Self::bump(&env);
-        env.events().publish(
-            (symbol_short!("valuation"),),
-            (old_valuation, new_valuation),
-        );
+        env.storage()
+            .instance()
+            .set(&DataKey::LastValuationLedger, &env.ledger().sequence());
+        Self::bump(env);
+        old_valuation
+    }
+
+    fn valuation_cooldown(env: &Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::ValuationCooldown)
+            .unwrap_or(0)
+    }
+
+    /// Ledgers still to wait before `update_valuation` is accepted; `0` when
+    /// no cooldown is configured or there has been no change yet.
+    fn cooldown_remaining(env: &Env) -> u32 {
+        let cooldown = Self::valuation_cooldown(env);
+        if cooldown == 0 {
+            return 0;
+        }
+        let Some(last) = env
+            .storage()
+            .instance()
+            .get::<_, u32>(&DataKey::LastValuationLedger)
+        else {
+            return 0;
+        };
+        last.saturating_add(cooldown)
+            .saturating_sub(env.ledger().sequence())
     }
 
     /// Point the token at a different compliance contract. Admin only.
@@ -1499,3 +1657,6 @@ mod test_admin_proposal_expiry;
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod test_valuation_cooldown;
