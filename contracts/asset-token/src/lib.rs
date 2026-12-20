@@ -98,6 +98,17 @@ enum DataKey {
     Allowance(Address, Address),
 }
 
+/// Lightweight monitoring snapshot returned by `contract_health` (issue #904).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractHealth {
+    pub paused: bool,
+    pub admin: Address,
+    pub guardian: Option<Address>,
+    pub compliance_contract: Address,
+    pub pending_admin: Option<Address>,
+}
+
 /// SEP-41 allowance record: amount plus the ledger sequence it expires at.
 #[contracttype]
 #[derive(Clone)]
@@ -145,6 +156,9 @@ const MAX_DESC_LEN: u32 = 256;
 
 #[cfg(test)]
 mod test_valreb_transfer_from_allowance;
+
+#[cfg(test)]
+mod test_valreb_contract_health;
 
 const DAY_IN_LEDGERS: u32 = 17_280;
 const INSTANCE_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
@@ -1073,6 +1087,27 @@ impl AssetTokenContract {
     /// None.
     pub fn get_metadata(env: Env) -> AssetMetadata {
         Self::metadata(&env)
+    }
+
+    /// Combined health view for monitoring dashboards (issue #904).
+    ///
+    /// Returns paused state, admin, guardian, compliance contract and pending
+    /// admin in one call, without the descriptive metadata fields.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// - [`Error::NotInitialized`] — contract not yet initialized.
+    pub fn contract_health(env: Env) -> ContractHealth {
+        let meta = Self::metadata(&env);
+        ContractHealth {
+            paused: meta.paused,
+            admin: meta.admin,
+            guardian: meta.guardian,
+            compliance_contract: meta.compliance_contract,
+            pending_admin: meta.pending_admin,
+        }
     }
 
     /// Update the recorded USD-cent valuation of the asset. Admin only.
