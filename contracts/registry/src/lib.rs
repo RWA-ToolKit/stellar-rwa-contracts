@@ -1511,6 +1511,8 @@ mod test_ochedev6789_issuer_page_deactivated;
 #[cfg(test)]
 mod test_ochedev6789_issuer_page_events;
 #[cfg(test)]
+mod test_jhaydeeee_page_size_zero;
+#[cfg(test)]
 mod test_ochedev6789_issuer_page_resource_cost;
 #[cfg(test)]
 mod test_ochedev6789_issuer_page_zero_empty;
