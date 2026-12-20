@@ -40,17 +40,20 @@ jobs:
 
   authority-matrix:
     # docs/AUTHORITY_MATRIX.md is hand-maintained; keep its tables consistently
-    # formatted so diffs stay small and content changes stay visible (#714).
-    name: Authority matrix format
+    # formatted so diffs stay small and content changes stay visible (#714), and
+    # keep it in step with the `require_auth` call sites in the contracts (#669,
+    # #843).
+    name: Authority matrix
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Test the checker
+        run: python3 -m unittest discover -s scripts/tests
       - name: Check table formatting
-        run: python3 scripts/check_authority_matrix.py
-      # Cross-check every privileged `pub fn` in the four contracts against a
-      # row in docs/AUTHORITY_MATRIX.md, so a newly added admin-gated function
-      # can't silently drift out of the documentation (#669).
-      - name: Check matrix covers all privileged functions
+        run: python3 scripts/check_authority_matrix.py --check-format
+      # Runs even if the formatting is off, so one PR sees both results.
+      - name: Check matrix against require_auth call sites
+        if: ${{ !cancelled() }}
         run: python3 scripts/check_authority_matrix.py --check-code
 
   audit:
