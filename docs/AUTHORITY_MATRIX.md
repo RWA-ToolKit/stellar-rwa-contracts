@@ -52,6 +52,27 @@ any caller — no auth gate, no privileged check:
 | `record_acquisition` | `("acquired", holder)` | `ledger: u64` | Only emitted on first acquisition; idempotent. |
 | `prune_expired` | `("expired", address)` | `expires_at: u32` | One event per pruned address. |
 
+### Batch semantics (compliance `add_to_allowlist_batch`)
+
+Issue #841. The batch is all-or-nothing, not best-effort:
+
+- Entries are processed in input order. An invalid entry (an `expires_at` that
+  is already past, or a malformed jurisdiction) panics with the same error the
+  single-address path raises. Soroban rolls back every storage write and event
+  from that invocation, so no entry in the batch is admitted, including valid
+  entries that came before the bad one. The call does not skip entries and does
+  not return per-entry results, so callers learn the failing entry only from the
+  error.
+- A duplicate address is not an error. It occupies one allowlist slot and the
+  last entry for it wins. Each entry still publishes its own `approved` event in
+  input order; the `prev_*` fields of the second event describe the first entry
+  from the same batch, not the state before the call.
+- An empty `entries` vector is a no-op.
+
+Covered by `test_add_to_allowlist_batch_partial_failure_reverts_whole_batch`,
+`test_add_to_allowlist_batch_duplicate_address_last_write_wins`, and
+`test_add_to_allowlist_batch_malformed_and_duplicate_admits_nothing`.
+
 ## compliance (`contracts/compliance`)
 
 | Function | Required role | Failure mode when called by the wrong address |
