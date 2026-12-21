@@ -1157,6 +1157,10 @@ impl AssetTokenContract {
     /// contract would reject them.  It only checks that `compliance` implements
     /// `is_allowed` and approves the admin, to catch a misconfigured address
     /// before it bricks every transfer.
+    /// Existing allowances are retained across the swap.  `transfer_from`
+    /// evaluates the sender and recipient against the newly configured
+    /// compliance contract at execution time, so an in-progress allowance
+    /// remains usable only while both parties satisfy the current gate.
     ///
     /// # Parameters
     /// - `admin`: Current admin address.  Must authorize the call.
