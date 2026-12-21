@@ -121,6 +121,7 @@ Covered by `test_add_to_allowlist_batch_partial_failure_reverts_whole_batch`,
 | `create_distribution_snapshot` | Admin (or the asset token's admin, as `create_distribution`) | `Error::Unauthorized` (#3); the asset token's `SnapshotNotFound` (#16) for an unknown snapshot |
 | `claim` | Self (the `holder` address) | `require_auth` failure if `holder` did not authorize; separately reverts with `Error::AlreadyClaimed` (#7) / `Error::NothingToClaim` (#6) on business-rule failure |
 | `withdraw_unclaimed` | Admin | `Error::Unauthorized` (#3); `Error::DistributionTooYoung` (#16) before the requested minimum age; `Error::DeadlineNotReached` (#14) before a configured claim deadline; `Error::NothingToClaim` (#6) if no withdrawable balance remains |
+| `reclaim_unclaimed` | Admin | `Error::Unauthorized` (#3); `Error::DistributionNotFound` (#4); `Error::NoDeadline` (#15) if the distribution has no deadline; `Error::DeadlineNotReached` (#14) until the deadline has passed; `Error::NothingToClaim` (#6) if already completed or nothing remains. Sends the whole remaining balance to the admin with no second approval; see the known trust assumption in [SECURITY.md](../SECURITY.md#known-trust-assumptions) (issue #842) |
 | `propose_admin` | Admin | `Error::Unauthorized` (#3) |
 | `cancel_admin_proposal` | Admin | `Error::Unauthorized` (#3); `Error::NoPendingAdmin` (#12) if no proposal |
 | `accept_admin` | Pending admin (self) | `Error::Unauthorized` (#3) if not the proposed successor; `Error::NoPendingAdmin` (#12) if no proposal |
