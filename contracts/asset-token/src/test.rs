@@ -317,6 +317,7 @@ fn test_approve_negative_amount_rejected() {
 #[test]
 fn test_approve_rejects_current_or_past_expiration_ledger() {
     let s = setup(1_000);
+    s.env.ledger().set_sequence_number(100);
     let bob = Address::generate(&s.env);
     approve(&s.env, &s.compliance, &s.admin, &bob);
     let current = s.env.ledger().sequence();

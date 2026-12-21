@@ -1186,6 +1186,29 @@ fn test_reinstate_missing_record_rejected() {
 // ---- issue: paginated allowlist listing ----
 
 #[test]
+fn test_854_allowlist_page_empty_and_exact_last_page_boundaries() {
+    let (env, client, admin) = setup();
+    for offset in [0, 1, u32::MAX] {
+        for limit in [0, 1, u32::MAX] {
+            assert!(client.get_allowlist_page(&offset, &limit).is_empty());
+        }
+    }
+    let mut addresses = Vec::new(&env);
+    for _ in 0..4 {
+        let address = Address::generate(&env);
+        client.add_to_allowlist(&admin, &address, &String::from_str(&env, "US"), &0);
+        addresses.push_back(address);
+    }
+    assert_eq!(client.get_allowlist_page(&0, &0), addresses);
+    assert_eq!(
+        client.get_allowlist_page(&2, &2),
+        Vec::from_array(&env, [addresses.get(2).unwrap(), addresses.get(3).unwrap()])
+    );
+    assert!(client.get_allowlist_page(&4, &2).is_empty());
+    assert!(client.get_allowlist_page(&u32::MAX, &u32::MAX).is_empty());
+}
+
+#[test]
 fn test_get_allowlist_page_offset_and_limit() {
     let (env, client, admin) = setup();
     let us = String::from_str(&env, "US");
