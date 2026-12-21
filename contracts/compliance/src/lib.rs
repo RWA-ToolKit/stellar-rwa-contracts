@@ -560,6 +560,12 @@ impl ComplianceContract {
         env.storage()
             .persistent()
             .remove(&DataKey::Record(address.clone()));
+        // Removing a holder starts a new compliance relationship if they are
+        // later approved again. Do not let the old holding-period clock carry
+        // over to that new relationship.
+        env.storage()
+            .persistent()
+            .remove(&DataKey::FirstAcquiredLedger(address.clone()));
         remove_from_allowlist(&env, &address);
         bump_instance(&env);
         env.events()
