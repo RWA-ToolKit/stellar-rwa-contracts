@@ -311,7 +311,8 @@ impl RegistryContract {
             .instance()
             .get(&DataKey::ActiveCount)
             .unwrap_or(0)
-            + 1;
+            .checked_add(1)
+            .unwrap_or_else(|| panic_err(&env, Error::Overflow));
         env.storage()
             .instance()
             .set(&DataKey::ActiveCount, &active_count);
@@ -661,7 +662,8 @@ impl RegistryContract {
             .instance()
             .get(&DataKey::ActiveCount)
             .unwrap_or(0u64)
-            .saturating_sub(1);
+            .checked_sub(1)
+            .unwrap_or_else(|| panic_err(&env, Error::Overflow));
         env.storage()
             .instance()
             .set(&DataKey::ActiveCount, &active_count);
@@ -854,7 +856,8 @@ impl RegistryContract {
             .instance()
             .get(&DataKey::ActiveCount)
             .unwrap_or(0u64)
-            + 1;
+            .checked_add(1)
+            .unwrap_or_else(|| panic_err(&env, Error::Overflow));
         env.storage()
             .instance()
             .set(&DataKey::ActiveCount, &active_count);
