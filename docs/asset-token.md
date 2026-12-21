@@ -121,9 +121,9 @@ transact**:
   start reverting with `SenderNotCompliant` (#7) or `RecipientNotCompliant` (#8).
 - Addresses that were *not* approved under the old contract may become approved
   under the new one, gaining the ability to receive or move the asset.
-- The change takes effect immediately for the next `transfer`/`mint`; there is no
-  grace period and no per-address migration. `burn` is unaffected (it does not
-  consult compliance).
+- The change takes effect immediately for the next `transfer`/`mint`/`burn`;
+  there is no grace period and no per-address migration. Burning consults the
+  active compliance contract for the holder just like a transfer sender.
 - The swap is not reversible in terms of state: repointing back to the old
   contract restores the old approval set only if that contract's state is
   unchanged.
