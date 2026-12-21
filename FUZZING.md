@@ -41,6 +41,46 @@ crate for structured input generation. They are designed to be driven by a
 fuzzing engine (AFL++, libFuzzer via `cargo-fuzz`) but can also be run as
 deterministic smoke tests.
 
+## Quick start: `make fuzz` (issue #914)
+
+One command builds and runs every registered target with the same time
+budget, so there is nothing to remember per file:
+
+```bash
+make fuzz                                           # all targets, 120 s each
+make fuzz TARGET=compliance_expiry                  # one target
+make fuzz TARGET=compliance_expiry FUZZ_TIME=600    # longer budget
+make fuzz TARGET=asset_token_transfer_batch FUZZ_ARGS=12345   # replay a seed
+make fuzz-list                                      # target names
+```
+
+`make fuzz` calls `scripts/fuzz.sh`, which you can also run directly
+(`scripts/fuzz.sh [TARGET...]`, same variables). It:
+
+- reads the target list from the `[[bin]]` entries in `fuzz/Cargo.toml`, so a
+  new target is picked up as soon as it is registered there;
+- builds them with the `fuzz` Cargo profile: release optimisations, but
+  panics **unwind** and debug assertions are on. The harnesses make contract
+  calls that are meant to fail, and the Soroban test environment reports those
+  failures by catching a panic. Under the workspace release profile
+  (`panic = "abort"`) the first expected failure kills the process, which is
+  why a plain `cargo run --release` of `compliance_batch_allowlist` aborts;
+- runs each target under `timeout FUZZ_TIME` (`gtimeout` on macOS with
+  coreutils). A target that panics, exits non-zero or overruns fails;
+- runs the remaining targets after a failure and prints a summary, exiting
+  `1` if any target failed and `2` on a usage error such as an unknown
+  `TARGET`.
+
+**Budget:** the default of 120 seconds per target matches the CI smoke cap
+below. Today's harnesses are deterministic and finish in seconds, so the
+budget is a ceiling that catches hangs. For a longer local campaign before a PR
+that touches arithmetic- or state-heavy code, raise `FUZZ_TIME` and vary
+`FUZZ_ARGS` for targets that take a seed.
+
+`fuzz_targets/dividend_arithmetic.rs` is a libFuzzer target that is not
+registered in `fuzz/Cargo.toml` (the fuzz crate does not depend on the
+dividend contract), so `make fuzz` does not run it.
+
 ## Building and Running
 
 ### Prerequisites

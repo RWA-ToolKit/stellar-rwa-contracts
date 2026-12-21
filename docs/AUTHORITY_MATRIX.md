@@ -114,6 +114,7 @@ any caller — no auth gate, no privileged check:
 | `propose_admin` | Admin | `Error::Unauthorized` (#3) |
 | `cancel_admin_proposal` | Admin | `Error::Unauthorized` (#3); `Error::NoPendingAdmin` (#8) if no proposal |
 | `accept_admin` | Pending admin (self) | `Error::Unauthorized` (#3) if not the proposed successor; `Error::NoPendingAdmin` (#8) if no proposal |
+| `transfer_issuer` | Admin, plus the new issuer's signature | `Error::Unauthorized` (#3) for a non-admin (including the current issuer); `require_auth` failure if `new_issuer` did not authorize |
 
 ## Cross-contract trust
 

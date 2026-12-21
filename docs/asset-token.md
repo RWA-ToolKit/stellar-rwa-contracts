@@ -53,7 +53,7 @@ distribution flow.
 | `name` / `symbol`     | `String`  | Display name and ticker              |
 | `asset_type`          | `String`  | `real_estate`, `invoice`, `commodity`|
 | `total_supply`        | `i128`    | Current supply (base units)          |
-| `decimals`            | `u32`     | Token decimals                       |
+| `decimals`            | `u32`     | Token decimals, `0..=18` (`MAX_DECIMALS`, issue #916); `initialize` rejects more with `InvalidInput` |
 | `admin`               | `Address` | Controls mint/pause/valuation        |
 | `compliance_contract` | `Address` | Gate consulted on transfer/mint      |
 | `asset_description`   | `String`  | Free-text description                |

@@ -117,6 +117,7 @@ Notes:
 | `propose_admin` | `(proposed!, admin)` | `new_admin: Address` |
 | `cancel_admin_proposal` | `(cancelled!, admin)` | `()` |
 | `accept_admin` | `(set_admin!, old_admin)` | `new_admin: Address` |
+| `transfer_issuer` | `(issuer!, asset_id)` | `(old_issuer, new_issuer): (Address, Address)` |
 
 Notes:
 

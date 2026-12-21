@@ -168,6 +168,29 @@ reads `total_value_locked()` directly, so it reflects this automatically.
 Covered by `test_deactivate_excludes_from_tvl` and `test_tvl_sums_only_active`
 in `contracts/registry/src/test.rs`.
 
+## Changing an asset's issuer (issue #915)
+
+`transfer_issuer(admin, asset_id, new_issuer)` records a change of ownership
+or sponsorship of the underlying asset, for example a fund selling the SPV
+that holds a property to another sponsor, without deactivating and
+re-registering it.
+
+- **Authority:** the registry admin, and `new_issuer` must also sign, as an
+  issuer does at `register_asset`. The current issuer cannot move an asset on
+  its own.
+- **What changes:** only `AssetEntry.issuer` and the per-issuer index. The id
+  is removed from the old issuer's list and inserted into the new issuer's
+  list in ascending id order, so `get_assets_by_issuer` and
+  `get_assets_by_issuer_page` stay sorted.
+- **What is kept:** the id, token contract, name, type, valuation,
+  `created_at` and active flag. TVL, the active count and anything keyed by
+  the id or the token contract (dividend distributions, for one) are
+  unaffected. Deactivated assets can be transferred too.
+- **Errors:** `Unauthorized (#3)`, `AssetNotFound (#4)`, and
+  `InvalidInput (#7)` when `new_issuer` is already the issuer.
+- **Event:** `("issuer", asset_id)` with data `(old_issuer, new_issuer)`, so
+  the full chain of issuers can be rebuilt from events.
+
 ## Errors
 
 | Code | Name               | Cause                                          |

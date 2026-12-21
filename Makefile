@@ -70,3 +70,17 @@ update-interface-specs: interface-specs
 # Fail if the committed interface specs no longer match the built contracts.
 check-interface-specs: interface-specs
 	diff -ru specs/interface target/interface-specs
+
+# Run the fuzz harnesses in fuzz/ with a time budget per target (#914); see
+# FUZZING.md. Examples:
+#   make fuzz                                    every target, 120 s each
+#   make fuzz TARGET=compliance_expiry FUZZ_TIME=600
+#   make fuzz TARGET=asset_token_transfer_batch FUZZ_ARGS=12345   (seed)
+#   make fuzz-list                               names of the targets
+.PHONY: fuzz fuzz-list
+FUZZ_TIME ?= 120
+fuzz:
+	FUZZ_TIME="$(FUZZ_TIME)" FUZZ_ARGS="$(FUZZ_ARGS)" ./scripts/fuzz.sh $(TARGET)
+
+fuzz-list:
+	./scripts/fuzz.sh --list

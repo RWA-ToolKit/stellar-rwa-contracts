@@ -129,7 +129,7 @@ pub const MAX_ASSET_TYPE_LEN: u32 = 32;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Minimal client interface to an asset-token contract, used by the registry
 /// to look up an asset's admin for authorization checks.
@@ -1294,6 +1294,115 @@ impl RegistryContract {
         rwa_common::admin::get_pending(&env, &DataKey::PendingAdmin)
     }
 
+    /// Reassign an asset's issuer of record (issue #915). Admin only.
+    ///
+    /// For a change of ownership or sponsorship of the underlying asset, e.g.
+    /// a fund selling the SPV that holds a property. The asset keeps its id,
+    /// token contract, name, type, valuation, `created_at` and active flag,
+    /// so TVL, the active count and anything keyed by the id or token
+    /// contract (such as dividend distributions) are unaffected. Only
+    /// `issuer` and the per-issuer index change: the id leaves the old
+    /// issuer's index and is inserted into the new issuer's index in
+    /// ascending id order, so issuer pages stay sorted. Deactivated assets
+    /// can be transferred too.
+    ///
+    /// # Parameters
+    /// - `admin`: Current admin address.  Must authorize the call.
+    /// - `asset_id`: Registry id of the asset.
+    /// - `new_issuer`: The new issuer of record.  Must also authorize the
+    ///   call, as an issuer does at `register_asset`, so no address is
+    ///   made issuer of an asset without its consent.
+    ///
+    /// # Authority
+    /// `admin` must be the stored admin; both `admin` and `new_issuer` sign.
+    ///
+    /// # Errors
+    /// - [`Error::NotInitialized`] — contract not yet initialized.
+    /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
+    /// - [`Error::AssetNotFound`] — no asset with `asset_id` exists.
+    /// - [`Error::InvalidInput`] — `new_issuer` is already the issuer.
+    ///
+    /// # Events
+    /// Emits topic `("issuer", asset_id)` with data
+    /// `(old_issuer, new_issuer): (Address, Address)`.
+    pub fn transfer_issuer(env: Env, admin: Address, asset_id: u64, new_issuer: Address) {
+        Self::require_admin(&env, &admin);
+        new_issuer.require_auth();
+        let mut entry: AssetEntry = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Asset(asset_id))
+            .unwrap_or_else(|| panic_err(&env, Error::AssetNotFound));
+        if entry.issuer == new_issuer {
+            panic_err(&env, Error::InvalidInput);
+        }
+        let old_issuer = entry.issuer.clone();
+
+        // Remove the id from the old issuer's index; drop the key when empty.
+        let old_key = DataKey::IssuerIndex(old_issuer.clone());
+        let old_ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&old_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        let mut kept: Vec<u64> = Vec::new(&env);
+        for id in old_ids.iter() {
+            if id != asset_id {
+                kept.push_back(id);
+            }
+        }
+        if kept.is_empty() {
+            env.storage().persistent().remove(&old_key);
+        } else {
+            env.storage().persistent().set(&old_key, &kept);
+            env.storage().persistent().extend_ttl(
+                &old_key,
+                INSTANCE_LIFETIME_THRESHOLD,
+                INSTANCE_BUMP_AMOUNT,
+            );
+        }
+
+        // Insert into the new issuer's index, keeping ids ascending.
+        let new_key = DataKey::IssuerIndex(new_issuer.clone());
+        let new_ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&new_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        let mut merged: Vec<u64> = Vec::new(&env);
+        let mut inserted = false;
+        for id in new_ids.iter() {
+            if !inserted && id > asset_id {
+                merged.push_back(asset_id);
+                inserted = true;
+            }
+            merged.push_back(id);
+        }
+        if !inserted {
+            merged.push_back(asset_id);
+        }
+        env.storage().persistent().set(&new_key, &merged);
+        env.storage().persistent().extend_ttl(
+            &new_key,
+            INSTANCE_LIFETIME_THRESHOLD,
+            INSTANCE_BUMP_AMOUNT,
+        );
+
+        entry.issuer = new_issuer.clone();
+        env.storage()
+            .persistent()
+            .set(&DataKey::Asset(asset_id), &entry);
+        env.storage().persistent().extend_ttl(
+            &DataKey::Asset(asset_id),
+            INSTANCE_LIFETIME_THRESHOLD,
+            INSTANCE_BUMP_AMOUNT,
+        );
+        env.events().publish(
+            (symbol_short!("issuer"), asset_id),
+            (old_issuer, new_issuer),
+        );
+    }
+
     // ---- internal helpers ----
 
     /// Read an id index (issuer/type), extending its TTL if present.
@@ -1504,6 +1613,8 @@ mod test_assets_by_type_page_resource_cost;
 mod test_reactivate_asset_zero_input;
 #[cfg(test)]
 mod test_reactivate_asset_events;
+#[cfg(test)]
+mod test_transfer_issuer;
 #[cfg(test)]
 mod test_assets_page_zero_empty;
 #[cfg(test)]
