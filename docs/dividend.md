@@ -169,6 +169,8 @@ pub trait TokenInterface {
 - `get_distribution(distribution_id) -> Distribution` — `DistributionNotFound (#4)`.
 - `get_distributions_for_asset(asset_token) -> Vec<Distribution>`
 - `has_claimed(distribution_id, holder) -> bool`
+- `claimed_amount(distribution_id, holder) -> i128` — returns the amount
+  already paid for this claim, or `0` when the holder has not claimed.
 - `get_admin() -> Address`
 - `propose_admin(admin, new_admin)` — admin auth; records a pending successor.
   The role does not move yet.
