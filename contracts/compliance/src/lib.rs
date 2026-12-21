@@ -1305,9 +1305,13 @@ impl ComplianceContract {
     /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
     ///
     /// # Events
-    /// Emits topic `("proposed", admin)` with data `new_admin`.
+    /// Emits topic `("proposed", admin)` with data `new_admin`. Also emits,
+    /// after it (issue #845): `("prop_new", admin)` with data `new_admin` when
+    /// there was no pending proposal, or `("prop_repl", admin)` with data
+    /// `(previous_pending, new_admin)` when this call replaces one.
     pub fn propose_admin(env: Env, admin: Address, new_admin: Address) {
         require_admin(&env, &admin);
+        let previous: Option<Address> = env.storage().instance().get(&DataKey::PendingAdmin);
         env.storage()
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
@@ -1315,8 +1319,18 @@ impl ComplianceContract {
             .instance()
             .set(&DataKey::PendingAdminLedger, &env.ledger().sequence());
         bump_instance(&env);
-        env.events()
-            .publish((symbol_short!("proposed"), admin), new_admin);
+        env.events().publish(
+            (symbol_short!("proposed"), admin.clone()),
+            new_admin.clone(),
+        );
+        match previous {
+            None => env
+                .events()
+                .publish((symbol_short!("prop_new"), admin), new_admin),
+            Some(prev) => env
+                .events()
+                .publish((symbol_short!("prop_repl"), admin), (prev, new_admin)),
+        }
     }
 
     /// Cancel a pending admin proposal.
@@ -1731,3 +1745,5 @@ mod test_ttl_audit {
 mod test;
 #[cfg(test)]
 mod test_check_transfer;
+#[cfg(test)]
+mod test_admin_proposal_events;

@@ -1186,14 +1186,28 @@ impl RegistryContract {
     /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
     ///
     /// # Events
-    /// Emits topic `("proposed", admin)` with data `new_admin`.
+    /// Emits topic `("proposed", admin)` with data `new_admin`. Also emits,
+    /// after it (issue #845): `("prop_new", admin)` with data `new_admin` when
+    /// there was no pending proposal, or `("prop_repl", admin)` with data
+    /// `(previous_pending, new_admin)` when this call replaces one.
     pub fn propose_admin(env: Env, admin: Address, new_admin: Address) {
         Self::require_admin(&env, &admin);
+        let previous = rwa_common::admin::get_pending(&env, &DataKey::PendingAdmin);
         // Shared admin-handover helper (issue #764).
         rwa_common::admin::propose(&env, &DataKey::PendingAdmin, &new_admin);
         bump(&env);
-        env.events()
-            .publish((symbol_short!("proposed"), admin), new_admin);
+        env.events().publish(
+            (symbol_short!("proposed"), admin.clone()),
+            new_admin.clone(),
+        );
+        match previous {
+            None => env
+                .events()
+                .publish((symbol_short!("prop_new"), admin), new_admin),
+            Some(prev) => env
+                .events()
+                .publish((symbol_short!("prop_repl"), admin), (prev, new_admin)),
+        }
     }
 
     /// Cancel a pending admin proposal.
@@ -1516,3 +1530,5 @@ mod test_ochedev6789_issuer_page_resource_cost;
 mod test_ochedev6789_issuer_page_zero_empty;
 #[cfg(test)]
 mod test_admin_ttl_extension;
+#[cfg(test)]
+mod test_admin_proposal_events;
