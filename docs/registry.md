@@ -30,6 +30,14 @@ and reports total value locked (TVL).
   counted in UTF-8 bytes, so multibyte characters consume more than one byte
   toward the limit. Rejects `token_contract` values already registered under
   another id with `DuplicateAsset (#9)` — see "Duplicate registration" below.
+  Registration is deliberately **issuer self-service**: the registry verifies
+  `issuer` authorization, but does not call a compliance contract or infer a
+  jurisdiction/allowlist status for that address. Compliance is enforced by
+  the asset-token contract at transfer and issuance boundaries; the registry
+  remains a neutral catalogue and can therefore contain an inactive or
+  compliance-restricted issuer's historical registration. Integrators that
+  require a currently-compliant issuer must query the relevant compliance
+  contract in addition to this registry entry.
 - `get_asset(asset_id) -> AssetEntry` — `AssetNotFound (#4)`.
 - `get_assets_by_issuer(issuer) -> Vec<AssetEntry>` — returns the first
   page (up to `MAX_PAGE_SIZE` = 50 entries) of assets registered by this
