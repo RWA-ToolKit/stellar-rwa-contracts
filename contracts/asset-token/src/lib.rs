@@ -555,6 +555,37 @@ impl AssetTokenContract {
         Self::bump(&env);
     }
 
+    /// Return the zero-based indices of recipients that would fail the
+    /// compliance checks performed by [`Self::transfer_batch`]. This is a
+    /// read-only preflight helper for clients assembling a batch; it does not
+    /// authorize the caller and does not inspect balances or amounts.
+    ///
+    /// If the sender is not compliant, every non-empty entry is reported,
+    /// because the batch cannot execute regardless of its recipients.
+    pub fn validate_transfer_batch(
+        env: Env,
+        from: Address,
+        transfers: Vec<(Address, i128)>,
+    ) -> Vec<u32> {
+        let meta = Self::metadata(&env);
+        let mut invalid = Vec::new(&env);
+        if transfers.is_empty() {
+            return invalid;
+        }
+        if !Self::compliant(&env, &meta.compliance_contract, &from) {
+            for index in 0..transfers.len() {
+                invalid.push_back(index);
+            }
+            return invalid;
+        }
+        for (index, (to, _)) in transfers.iter().enumerate() {
+            if !Self::compliant(&env, &meta.compliance_contract, &to) {
+                invalid.push_back(index as u32);
+            }
+        }
+        invalid
+    }
+
     /// Mint new tokens to a compliance-approved recipient. Admin only.
     ///
     /// ## Deliberate policy: mint gates the recipient
