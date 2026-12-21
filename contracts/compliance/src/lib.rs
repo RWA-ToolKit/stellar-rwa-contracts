@@ -523,6 +523,26 @@ impl ComplianceContract {
         env.storage()
             .persistent()
             .set(&DataKey::Record(address.clone()), &record);
+        // Keep the original holding-period clock alive across a suspension.
+        // Reinstatement must not accidentally turn a holder with an existing
+        // acquisition record into a fail-open holder merely because that
+        // persistent entry's TTL elapsed while the address was suspended.
+        let acquisition_key = DataKey::FirstAcquiredLedger(address.clone());
+        if env.storage().persistent().has(&acquisition_key) {
+            env.storage().persistent().extend_ttl(
+                &acquisition_key,
+                INSTANCE_LIFETIME_THRESHOLD,
+                INSTANCE_BUMP_AMOUNT,
+            );
+        }
+        let holding_period_key = DataKey::MinHoldingPeriod(address.clone());
+        if env.storage().persistent().has(&holding_period_key) {
+            env.storage().persistent().extend_ttl(
+                &holding_period_key,
+                INSTANCE_LIFETIME_THRESHOLD,
+                INSTANCE_BUMP_AMOUNT,
+            );
+        }
         bump_instance(&env);
         env.events()
             .publish((symbol_short!("reinstat"), address), ());
