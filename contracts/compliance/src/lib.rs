@@ -139,6 +139,8 @@ const ALLOWLIST_PAGE_SIZE: u32 = 200;
 /// value greater than this get back exactly this many entries (or fewer, on
 /// the final partial page).
 pub const MAX_ALLOWLIST_PAGE_SIZE: u32 = 200;
+/// Maximum number of blocked jurisdictions returned by one page query.
+pub const MAX_BLOCKED_JURISDICTIONS_PAGE_SIZE: u32 = 200;
 
 /// Maximum number of addresses `get_allowlist` will return in a single call
 /// (issue #676). Above this size the unbounded full-list read risks exceeding
@@ -1130,6 +1132,26 @@ impl ComplianceContract {
     /// None.
     pub fn get_blocked_jurisdictions(env: Env) -> Vec<String> {
         blocked_list(&env)
+    }
+
+    /// Return a bounded page of blocked jurisdictions in insertion order.
+    /// `offset` is zero-based; `limit` is silently clamped to
+    /// [`MAX_BLOCKED_JURISDICTIONS_PAGE_SIZE`].
+    pub fn get_blocked_jurisdictions_page(env: Env, offset: u32, limit: u32) -> Vec<String> {
+        let limit = if limit == 0 || limit > MAX_BLOCKED_JURISDICTIONS_PAGE_SIZE {
+            MAX_BLOCKED_JURISDICTIONS_PAGE_SIZE
+        } else {
+            limit
+        };
+        let all = blocked_list(&env);
+        let mut result = Vec::new(&env);
+        for (index, jurisdiction) in all.iter().enumerate() {
+            let index = index as u32;
+            if index < offset { continue; }
+            if result.len() as u32 >= limit { break; }
+            result.push_back(jurisdiction);
+        }
+        result
     }
 
     /// Prune expired records from the allowlist. Admin only (issue #21).
