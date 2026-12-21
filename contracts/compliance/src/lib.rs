@@ -146,6 +146,12 @@ pub const MAX_ALLOWLIST_PAGE_SIZE: u32 = 200;
 /// execute and callers must use `get_allowlist_page` instead.
 pub const MAX_ALLOWLIST_RETURN: u32 = 1_000;
 
+/// Maximum number of addresses `bulk_status_of` accepts in one call
+/// (issue #911). Each distinct address reads one persistent record, and a
+/// transaction's footprint is capped at 100 ledger entries; 50 leaves room
+/// for the contract's own entries and for a caller that is itself a contract.
+pub const MAX_BULK_STATUS: u32 = 50;
+
 /// Typed contract errors. Signalled via `panic_with_error!`, which produces a
 /// deterministic contract error (not an unhandled host panic).
 #[contracterror]
@@ -182,6 +188,9 @@ pub enum Error {
     InvalidHoldingPeriod = 9,
     /// `set_jurisdiction_cap` called with a value above 10_000 bps.
     InvalidCap = 10,
+    /// `bulk_status_of` was given more than [`MAX_BULK_STATUS`] addresses
+    /// (issue #911).
+    BatchTooLarge = 12,
 }
 
 const DAY_IN_LEDGERS: u32 = 17_280; // ~5s ledgers
@@ -203,7 +212,7 @@ mod test_jhaydeeee_record_acquisition;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[contract]
 pub struct ComplianceContract;
@@ -228,6 +237,24 @@ impl ComplianceContract {
     /// None.
     pub fn version(_env: Env) -> u32 {
         VERSION
+    }
+
+    /// Whether `initialize` has been called (issue #912).
+    ///
+    /// Lets deployment tooling check state directly instead of attempting a
+    /// privileged call and catching [`Error::NotInitialized`]. Reads only the
+    /// instance entry; does not extend any TTL.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn is_initialized(env: Env) -> bool {
+        env.storage().instance().has(&DataKey::Admin)
     }
 
     /// Initialize the contract and set the first admin. Callable exactly once.
@@ -707,6 +734,40 @@ impl ComplianceContract {
     /// None.
     pub fn status_of(env: Env, address: Address) -> Option<ComplianceStatus> {
         Self::get_record(env, address).map(|r| r.status)
+    }
+
+    /// [`Self::status_of`] for many addresses in one call (issue #911), e.g.
+    /// to screen a holder list before a distribution.
+    ///
+    /// Returns one entry per input address, in input order, with the same
+    /// meaning as `status_of`: `None` for an address never seen. Duplicates
+    /// are allowed and answered each time. Like `status_of`, this reports the
+    /// stored status only; it does not apply expiry, jurisdiction blocks or
+    /// holding periods. Use `is_allowed` for the transfer decision.
+    ///
+    /// # Parameters
+    /// - `addresses`: Up to [`MAX_BULK_STATUS`] (50) addresses. An empty list
+    ///   returns an empty list.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// - [`Error::BatchTooLarge`] — more than `MAX_BULK_STATUS` addresses.
+    ///
+    /// # Events
+    /// None.
+    pub fn bulk_status_of(env: Env, addresses: Vec<Address>) -> Vec<Option<ComplianceStatus>> {
+        if addresses.len() > MAX_BULK_STATUS {
+            panic_with_error(&env, Error::BatchTooLarge);
+        }
+        let mut out = Vec::new(&env);
+        for address in addresses.iter() {
+            let record: Option<KycRecord> =
+                env.storage().persistent().get(&DataKey::Record(address));
+            out.push_back(record.map(|r| r.status));
+        }
+        out
     }
 
     /// Return every address currently on the allowlist.
@@ -1727,6 +1788,8 @@ mod test_ttl_audit {
     }
 }
 
+#[cfg(test)]
+mod test_bulk_status;
 #[cfg(test)]
 mod test;
 #[cfg(test)]

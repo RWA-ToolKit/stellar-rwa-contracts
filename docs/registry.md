@@ -205,8 +205,33 @@ Listing of the contract `DataKey` variants and their storage behaviour.
 | `Asset` | u64 | persistent | extended on read/write |
 | `ActiveCount` | - | instance | count of currently-active assets |
 | `IssuerIndex` | Address | persistent | ids registered by that issuer; extended on read/write |
+| `IssuerSummary` | Address | persistent | that issuer's asset count, active count and active valuation (#910); updated with TVL |
 | `TypeIndex` | String | persistent | ids of that exact `asset_type` string; extended on read/write |
 | `TotalValuation` | - | instance | running TVL total; O(1) read, updated on register/deactivate/reactivate |
+
+## Issuer summary (issue #910)
+
+`get_issuer_summary(issuer) -> IssuerSummary` answers "how much does this
+issuer have on the registry" in one read, for issuer dashboards and due
+diligence, instead of paging `get_assets_by_issuer_page` and summing:
+
+| Field | Meaning |
+|---|---|
+| `asset_count` | assets the issuer has registered, active or not |
+| `active_count` | of those, currently active |
+| `total_valuation` | sum of `valuation` over the active ones (USD cents) |
+
+It is a running total kept in the same writes that maintain
+`total_value_locked`: `register_asset`, `deactivate_asset`,
+`reactivate_asset`, `update_valuation` and `update_valuation_from_oracle`.
+So the issuers' `total_valuation` values always sum to `total_value_locked()`,
+their `active_count` values to `active_count()`, and the read costs the same
+however many assets an issuer has. An issuer with no assets gets all zeros.
+Each of those writes now also writes the issuer's summary entry (one more
+ledger entry per call). Public; no events.
+
+`is_initialized() -> bool` reports whether `initialize` has run (issue #912),
+like the same view on asset-token and compliance.
 
 ## Pagination helpers (issue #455)
 

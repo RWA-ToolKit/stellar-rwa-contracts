@@ -52,6 +52,8 @@ enum DataKey {
     PendingAdmin,
     Counter,
     Ids,
+    /// Per-issuer running totals behind `get_issuer_summary` (issue #910).
+    IssuerSummary(Address),
     Asset(u64),
     ActiveCount,
     IssuerIndex(Address),
@@ -129,7 +131,7 @@ pub const MAX_ASSET_TYPE_LEN: u32 = 32;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Minimal client interface to an asset-token contract, used by the registry
 /// to look up an asset's admin for authorization checks.
@@ -161,6 +163,24 @@ impl RegistryContract {
     /// None.
     pub fn version(_env: Env) -> u32 {
         VERSION
+    }
+
+    /// Whether `initialize` has been called (issue #912).
+    ///
+    /// Lets deployment tooling check state directly instead of attempting a
+    /// privileged call and catching `Error::NotInitialized`. Reads only the
+    /// instance entry; does not extend any TTL.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn is_initialized(env: Env) -> bool {
+        env.storage().instance().has(&DataKey::Admin)
     }
 
     /// Initialize the registry and set the first admin. Callable exactly once.
@@ -329,6 +349,14 @@ impl RegistryContract {
             INSTANCE_LIFETIME_THRESHOLD,
             INSTANCE_BUMP_AMOUNT,
         );
+        update_issuer_summary(&env, &entry.issuer, |s| {
+            s.asset_count += 1;
+            s.active_count += 1;
+            s.total_valuation = s
+                .total_valuation
+                .checked_add(entry.valuation)
+                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
+        });
 
         let type_key = DataKey::TypeIndex(entry.asset_type.clone());
         let mut type_ids: Vec<u64> = env
@@ -472,6 +500,41 @@ impl RegistryContract {
         let capped = page_size.min(MAX_PAGE_SIZE);
         let offset = page.saturating_mul(capped);
         Self::fetch_assets_page(&env, &ids, offset, capped)
+    }
+
+    /// Per-issuer totals in one read (issue #910): how many assets the issuer
+    /// has registered, how many are active, and the summed valuation of the
+    /// active ones, i.e. the issuer's share of [`Self::total_value_locked`].
+    ///
+    /// Maintained as a running total on register, deactivate, reactivate and
+    /// every valuation update, the same way as `total_value_locked`, so the
+    /// cost does not depend on how many assets the issuer has. An issuer with
+    /// no assets gets all zeros.
+    ///
+    /// # Parameters
+    /// - `issuer`: Issuer address to query.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn get_issuer_summary(env: Env, issuer: Address) -> IssuerSummary {
+        let key = DataKey::IssuerSummary(issuer);
+        match env.storage().persistent().get(&key) {
+            Some(summary) => {
+                env.storage().persistent().extend_ttl(
+                    &key,
+                    INSTANCE_LIFETIME_THRESHOLD,
+                    INSTANCE_BUMP_AMOUNT,
+                );
+                summary
+            }
+            None => IssuerSummary::default(),
+        }
     }
 
     /// Returns all assets of a given asset type.
@@ -665,6 +728,13 @@ impl RegistryContract {
         env.storage()
             .instance()
             .set(&DataKey::ActiveCount, &active_count);
+        update_issuer_summary(&env, &entry.issuer, |s| {
+            s.active_count = s.active_count.saturating_sub(1);
+            s.total_valuation = s
+                .total_valuation
+                .checked_sub(entry.valuation)
+                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
+        });
         let tvl: i128 = env
             .storage()
             .instance()
@@ -858,6 +928,13 @@ impl RegistryContract {
         env.storage()
             .instance()
             .set(&DataKey::ActiveCount, &active_count);
+        update_issuer_summary(&env, &entry.issuer, |s| {
+            s.active_count += 1;
+            s.total_valuation = s
+                .total_valuation
+                .checked_add(entry.valuation)
+                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
+        });
         let tvl: i128 = env
             .storage()
             .instance()
@@ -1442,6 +1519,29 @@ fn validate_asset_type(env: &Env, asset_type: &String) {
     panic_err(env, Error::InvalidInput);
 }
 
+/// Per-issuer aggregate returned by `get_issuer_summary` (issue #910).
+#[contracttype]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IssuerSummary {
+    /// Assets ever registered by the issuer, active or not.
+    pub asset_count: u64,
+    /// Of those, the ones currently active.
+    pub active_count: u64,
+    /// Sum of `valuation` over the issuer's active assets, in USD cents.
+    pub total_valuation: i128,
+}
+
+/// Load, change and store an issuer's running totals.
+fn update_issuer_summary(env: &Env, issuer: &Address, change: impl FnOnce(&mut IssuerSummary)) {
+    let key = DataKey::IssuerSummary(issuer.clone());
+    let mut summary: IssuerSummary = env.storage().persistent().get(&key).unwrap_or_default();
+    change(&mut summary);
+    env.storage().persistent().set(&key, &summary);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+}
+
 /// Shared valuation write path for the admin and oracle entry points.
 fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
     if new_valuation < 0 {
@@ -1470,6 +1570,13 @@ fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
     );
 
     if entry.active {
+        update_issuer_summary(env, &entry.issuer, |s| {
+            s.total_valuation = s
+                .total_valuation
+                .checked_sub(old_valuation)
+                .and_then(|v| v.checked_add(new_valuation))
+                .unwrap_or_else(|| panic_err(env, Error::Overflow));
+        });
         let tvl: i128 = env
             .storage()
             .instance()
@@ -1508,6 +1615,8 @@ mod test_reactivate_asset_events;
 mod test_assets_page_zero_empty;
 #[cfg(test)]
 mod test_ochedev6789_issuer_page_deactivated;
+#[cfg(test)]
+mod test_issuer_summary;
 #[cfg(test)]
 mod test_ochedev6789_issuer_page_events;
 #[cfg(test)]
