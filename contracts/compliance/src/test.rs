@@ -658,6 +658,56 @@ fn test_add_to_allowlist_batch_duplicate_address_with_invalid_entry_reverts() {
     assert!(!client.is_allowed(&user));
 }
 
+/// Issue #841: a batch mixing a valid entry, a duplicate address and a
+/// malformed jurisdiction must be all-or-nothing. The malformed entry panics,
+/// so the valid entry and the duplicate pair must not be admitted either.
+#[test]
+fn test_add_to_allowlist_batch_malformed_and_duplicate_admits_nothing() {
+    let (env, client, admin) = setup();
+    let valid = Address::generate(&env);
+    let dup = Address::generate(&env);
+    let malformed = Address::generate(&env);
+    let us = String::from_str(&env, "US");
+    let ke = String::from_str(&env, "KE");
+    let bad_code = String::from_str(&env, "U1");
+
+    let mut entries: Vec<AllowlistEntry> = Vec::new(&env);
+    entries.push_back(AllowlistEntry {
+        address: valid.clone(),
+        jurisdiction: us.clone(),
+        expires_at: 0,
+    });
+    entries.push_back(AllowlistEntry {
+        address: dup.clone(),
+        jurisdiction: us.clone(),
+        expires_at: 0,
+    });
+    entries.push_back(AllowlistEntry {
+        address: dup.clone(),
+        jurisdiction: ke.clone(),
+        expires_at: 0,
+    });
+    entries.push_back(AllowlistEntry {
+        address: malformed.clone(),
+        jurisdiction: bad_code,
+        expires_at: 0,
+    });
+
+    assert_eq!(
+        client.try_add_to_allowlist_batch(&admin, &entries),
+        Err(Ok(Error::InvalidJurisdiction.into()))
+    );
+
+    // Nothing from the batch is admitted: no allowlist slot, no record, no
+    // allowed status for any of the three addresses.
+    assert_eq!(client.get_allowlist_count(), 0);
+    assert_eq!(client.get_allowlist().len(), 0);
+    for addr in [valid, dup, malformed] {
+        assert!(client.get_record(&addr).is_none());
+        assert!(!client.is_allowed(&addr));
+    }
+}
+
 #[test]
 #[should_panic(expected = "Error(Contract, #5)")]
 fn test_add_to_allowlist_batch_non_admin_rejected() {

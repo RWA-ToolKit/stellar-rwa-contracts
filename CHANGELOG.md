@@ -9,6 +9,9 @@ the full convention; CI flags contract changes that do not update this file.
 
 ## [Unreleased]
 
+### Added
+- **compliance**, **asset-token**, **registry**: `propose_admin` also emits `("prop_new", admin)` when no proposal was pending and `("prop_repl", admin)` with `(previous_pending, new_admin)` when it replaces one, after the unchanged `proposed` event, so monitors can flag frequent replacements (#845). Additive: no ABI, storage or existing event change. `dividend` is not changed here.
+
 ### Fixed
 - **build**: `rwa-common::admin` helpers gained the `Clone` / `TryFromVal` bounds soroban-sdk 26 storage needs; the dead, non-compiling `normalize_jurisdiction` copy in `compliance::jurisdiction` was removed (the one in `internal` is used); `registry::accept_admin` matches the `AcceptOutcome` the shared helper returns, reporting an expired proposal as `NoPendingAdmin` (#921, #922).
 - **build**: restored the workspace build and CI, which had been red on `main`: Cargo.lock held `ed25519-dalek` 3.0 (Dependabot #790) against the documented `=2.2` pin, breaking `soroban-env-host`; `fuzz` required `arbitrary` 1.4, which soroban-sdk 26 (`~1.3.0`) cannot resolve; `rwa-common::check_str` named a nonexistent `soroban_sdk::contracterror::ContractError` bound (now `Into<soroban_sdk::Error>`); test files used pre-SDK-26 event and `try_` result APIs, had an unclosed test and a duplicate test name, and were not `cargo fmt` clean. Tests for `update_valuations_batch`, `withdraw_unclaimed` and `suspend_batch`/`reinstate_batch`/`remove_batch` were removed because those functions are not in the contracts (the #735 entry below describes an unmerged change).

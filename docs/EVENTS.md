@@ -40,6 +40,8 @@ topic (the event name symbol) from the tables below.
 | `set_valuation_cooldown` | `(valcool!,)` | `(old_ledgers, new_ledgers): (u32, u32)` |
 | `set_compliance` | `(setcomp!,)` | `(old_compliance, new_compliance): (Address, Address)` |
 | `propose_admin` | `(proposed!, admin)` | `new_admin: Address` |
+| `propose_admin` (no pending proposal) | `(prop_new!, admin)` | `new_admin: Address` |
+| `propose_admin` (replaces a pending proposal) | `(prop_repl!, admin)` | `(previous_admin, new_admin): (Address, Address)` |
 | `cancel_admin_proposal` | `(cancelled!, admin)` | `()` |
 | `accept_admin` | `(set_admin!, old_admin)` | `new_admin: Address` |
 
@@ -73,6 +75,8 @@ Notes:
 | `unblock_jurisdiction` | `(unblkjur!,)` | `jurisdiction: String` |
 | `prune_expired` | `(expired!, address)` | `expires_at: u64` |
 | `propose_admin` | `(proposed!, admin)` | `new_admin: Address` |
+| `propose_admin` (no pending proposal) | `(prop_new!, admin)` | `new_admin: Address` |
+| `propose_admin` (replaces a pending proposal) | `(prop_repl!, admin)` | `(previous_admin, new_admin): (Address, Address)` |
 | `cancel_admin_proposal` | `(cancelled!, admin)` | `()` |
 | `accept_admin` | `(set_admin!, old_admin)` | `new_admin: Address` |
 | `set_min_holding_period` | `(minhld!, holder)` | `min_ledgers: u64` |
@@ -129,6 +133,8 @@ Notes:
 | `reactivate_asset` | `(reactvate!,)` | `asset_id: u64` |
 | `backfill_type_summary` | `(typesum!, asset_type)` | `(asset_count, active_count, total_valuation): (u64, u64, i128)` |
 | `propose_admin` | `(proposed!, admin)` | `new_admin: Address` |
+| `propose_admin` (no pending proposal) | `(prop_new!, admin)` | `new_admin: Address` |
+| `propose_admin` (replaces a pending proposal) | `(prop_repl!, admin)` | `(previous_admin, new_admin): (Address, Address)` |
 | `cancel_admin_proposal` | `(cancelled!, admin)` | `()` |
 | `accept_admin` | `(set_admin!, old_admin)` | `new_admin: Address` |
 
@@ -147,6 +153,12 @@ The same admin-handover event trio (`proposed`, `cancelled`, `set_admin`) is
 used by all four contracts. To disambiguate, always include the emitting
 contract id in your index key. Likewise, `init` is emitted once per contract
 by `initialize`.
+
+`prop_new` and `prop_repl` (issue #845) are additive. They follow the `proposed`
+event in the same call and are emitted by `asset-token`, `compliance` and
+`registry`; `dividend` does not emit them yet. A `prop_repl` marks a proposal
+that replaced a pending one, with the previous nominee in the data, so monitors
+can count replacements. Existing consumers of `proposed` are unaffected.
 
 When adding or changing an event, update this document and the corresponding
 event tests in the same PR, and note the change in `CHANGELOG.md` if contract

@@ -1421,15 +1421,29 @@ impl AssetTokenContract {
     /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
     ///
     /// # Events
-    /// Emits topic `("proposed", admin)` with data `new_admin`.
+    /// Emits topic `("proposed", admin)` with data `new_admin`. Also emits,
+    /// after it (issue #845): `("prop_new", admin)` with data `new_admin` when
+    /// there was no pending proposal, or `("prop_repl", admin)` with data
+    /// `(previous_pending, new_admin)` when this call replaces one.
     pub fn propose_admin(env: Env, admin: Address, new_admin: Address) {
         let mut meta = Self::require_admin(&env, &admin);
+        let previous = meta.pending_admin.clone();
         meta.pending_admin = Some(new_admin.clone());
         meta.pending_admin_proposed_at = Some(env.ledger().sequence());
         env.storage().instance().set(&DataKey::Metadata, &meta);
         Self::bump(&env);
-        env.events()
-            .publish((symbol_short!("proposed"), admin), new_admin);
+        env.events().publish(
+            (symbol_short!("proposed"), admin.clone()),
+            new_admin.clone(),
+        );
+        match previous {
+            None => env
+                .events()
+                .publish((symbol_short!("prop_new"), admin), new_admin),
+            Some(prev) => env
+                .events()
+                .publish((symbol_short!("prop_repl"), admin), (prev, new_admin)),
+        }
     }
 
     /// Cancel a pending admin proposal.
@@ -1721,6 +1735,8 @@ mod test_pause_role;
 
 #[cfg(test)]
 mod test_admin_proposal_expiry;
+#[cfg(test)]
+mod test_admin_proposal_events;
 
 #[cfg(test)]
 mod test;

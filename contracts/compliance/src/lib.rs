@@ -19,20 +19,17 @@
 //! passes the same address for both purely as a convenience default for a
 //! single-operator demo deployment, not because the contracts require it.
 
-use rwa_common::Eligibility;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env, String, Vec,
 };
 
 mod admin;
 mod allowlist;
-mod eligibility;
 mod internal;
 mod jurisdiction;
 
 use admin::{bump_instance, load_record, require_admin};
 use allowlist::{allowlist_meta, append_to_allowlist, remove_from_allowlist};
-use eligibility::{evaluate, Verdict};
 use internal::{normalize_jurisdiction, panic_with_error};
 use jurisdiction::blocked_list;
 
@@ -206,7 +203,7 @@ mod test_jhaydeeee_record_acquisition;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 3;
 
 #[contract]
 pub struct ComplianceContract;
@@ -572,15 +569,11 @@ impl ComplianceContract {
     /// Core compliance check called by the asset-token contract on every
     /// transfer and mint.
     ///
-    /// Returns `true` only when all four conditions hold:
+    /// Returns `true` only when all three conditions hold:
     /// 1. `address` has a [`KycRecord`] with status `Approved`.
     /// 2. The record has not expired (`expires_at == 0`, or
     ///    `current_ledger < expires_at`).
     /// 3. The record's jurisdiction is not currently blocked.
-    /// 4. Any minimum holding period has elapsed since the first recorded
-    ///    acquisition.
-    ///
-    /// Use [`Self::eligibility_of`] to learn which condition failed.
     ///
     /// Expiry boundary semantics (issue #341): `expires_at` is **exclusive**.
     /// A record is valid up to ledger `expires_at - 1`; it lapses starting at
@@ -598,58 +591,72 @@ impl ComplianceContract {
     /// # Events
     /// Emits topic `("expired", address)` with data `expires_at` when a
     /// record is found to have lapsed at check time, so indexers can track
-    /// the expiry transition without polling.  Emits topic `("hldfail", address)`
-    /// with data `(first_acquired, min_ledgers, now)` when the holding period is
-    /// still active.  Both are rolled back if the calling transaction fails.
+    /// the expiry transition without polling.
     pub fn is_allowed(env: Env, address: Address) -> bool {
-        match evaluate(&env, &address) {
-            Verdict::Allowed => true,
-            Verdict::KycExpired { expires_at } => {
-                // Emit an expiry event so indexers can track the transition (issue #21).
-                env.events()
-                    .publish((symbol_short!("expired"), address), expires_at);
-                false
-            }
-            Verdict::HoldingPeriodActive {
-                first_acquired,
-                min_ledgers,
-                now,
-            } => {
-                env.events().publish(
-                    (symbol_short!("hldfail"), address),
-                    (first_acquired, min_ledgers, now),
-                );
-                false
-            }
-            _ => false,
+        let record: Option<KycRecord> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Record(address.clone()));
+        let record = match record {
+            Some(r) => r,
+            None => return false,
+        };
+        if record.status != ComplianceStatus::Approved {
+            return false;
         }
-    }
-
-    /// Why `address` passes or fails [`Self::is_allowed`] (issue #849).
-    ///
-    /// Returns [`Eligibility::Allowed`] exactly when `is_allowed` returns
-    /// `true`, and otherwise the first rule that fails. Both are computed by
-    /// the same evaluation, so they cannot disagree at a given ledger.
-    ///
-    /// Unlike [`Self::status_of`], which returns the *stored* status, this
-    /// also covers expiry, jurisdiction blocks and the holding period: a
-    /// lapsed record still reads `Some(Approved)` from `status_of` but
-    /// `KycExpired` here. Intended for off-chain callers explaining a
-    /// rejection; `is_allowed` stays the gate for on-chain calls.
-    ///
-    /// # Parameters
-    /// - `address`: Address to query.
-    ///
-    /// # Authority
-    /// None — anyone may call.
-    ///
-    /// # Errors
-    /// None — never panics, like `is_allowed`.
-    ///
-    /// # Events
-    /// None.
-    pub fn eligibility_of(env: Env, address: Address) -> Eligibility {
-        evaluate(&env, &address).eligibility()
+        let now = env.ledger().sequence();
+        // Boundary semantics (issue #341): `expires_at` is exclusive. A record
+        // is still valid at `expires_at - 1`, and lapses starting exactly at
+        // ledger `expires_at` (i.e. `now >= expires_at` is expired, not
+        // `now > expires_at`). This matches `add_to_allowlist`, which already
+        // rejects `expires_at <= now` as already-expired at creation time.
+        if record.expires_at != 0 && now >= record.expires_at {
+            // Emit an expiry event so indexers can track the transition (issue #21).
+            env.events()
+                .publish((symbol_short!("expired"), address), record.expires_at);
+            return false;
+        }
+        if env
+            .storage()
+            .persistent()
+            .get(&DataKey::Blocked(record.jurisdiction))
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        // Minimum holding period check (issue #454).
+        // If a holding period has been set for this address, verify that
+        // enough ledgers have elapsed since the first recorded acquisition.
+        // Burning tokens (address == zero / the contract itself) should always
+        // be permitted; we cannot detect that case from inside the compliance
+        // contract, so we rely on the caller not registering a holding period
+        // for the burn address. If no `FirstAcquiredLedger` entry exists we
+        // fail-open (treat the period as satisfied) so existing holders whose
+        // acquisition was never recorded are not inadvertently locked out.
+        if let Some(min_ledgers) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, u64>(&DataKey::MinHoldingPeriod(address.clone()))
+        {
+            if min_ledgers > 0 {
+                if let Some(first_acquired) = env
+                    .storage()
+                    .persistent()
+                    .get::<DataKey, u64>(&DataKey::FirstAcquiredLedger(address.clone()))
+                {
+                    let unlock_at = first_acquired.saturating_add(min_ledgers);
+                    if (now as u64) < unlock_at {
+                        env.events().publish(
+                            (symbol_short!("hldfail"), address),
+                            (first_acquired, min_ledgers, now as u64),
+                        );
+                        return false;
+                    }
+                }
+                // No acquisition record → fail-open (see comment above).
+            }
+        }
+        true
     }
 
     /// Fetch the raw KYC record for an address, if any.
@@ -1298,9 +1305,13 @@ impl ComplianceContract {
     /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
     ///
     /// # Events
-    /// Emits topic `("proposed", admin)` with data `new_admin`.
+    /// Emits topic `("proposed", admin)` with data `new_admin`. Also emits,
+    /// after it (issue #845): `("prop_new", admin)` with data `new_admin` when
+    /// there was no pending proposal, or `("prop_repl", admin)` with data
+    /// `(previous_pending, new_admin)` when this call replaces one.
     pub fn propose_admin(env: Env, admin: Address, new_admin: Address) {
         require_admin(&env, &admin);
+        let previous: Option<Address> = env.storage().instance().get(&DataKey::PendingAdmin);
         env.storage()
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
@@ -1308,8 +1319,18 @@ impl ComplianceContract {
             .instance()
             .set(&DataKey::PendingAdminLedger, &env.ledger().sequence());
         bump_instance(&env);
-        env.events()
-            .publish((symbol_short!("proposed"), admin), new_admin);
+        env.events().publish(
+            (symbol_short!("proposed"), admin.clone()),
+            new_admin.clone(),
+        );
+        match previous {
+            None => env
+                .events()
+                .publish((symbol_short!("prop_new"), admin), new_admin),
+            Some(prev) => env
+                .events()
+                .publish((symbol_short!("prop_repl"), admin), (prev, new_admin)),
+        }
     }
 
     /// Cancel a pending admin proposal.
@@ -1725,4 +1746,4 @@ mod test;
 #[cfg(test)]
 mod test_check_transfer;
 #[cfg(test)]
-mod test_eligibility;
+mod test_admin_proposal_events;

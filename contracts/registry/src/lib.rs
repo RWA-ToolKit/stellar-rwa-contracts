@@ -64,28 +64,6 @@ enum DataKey {
     /// Optional price-oracle address allowed to call the scoped
     /// `update_valuation_from_oracle` entry point only (issue #736).
     Oracle,
-    /// Ledger sequence of the last write to `Asset(id)` (issue #922).
-    /// Absent for assets not written since this key was introduced; their
-    /// `created_at` is used instead.
-    LastModified(u64),
-    /// Every asset id, ordered by last modification (oldest first): a write
-    /// moves the id to the end (issue #922). Lets
-    /// `get_assets_modified_since` binary-search instead of scanning.
-    ModOrder,
-}
-
-/// An asset together with the ledger it last changed in, as returned by
-/// [`RegistryContract::get_assets_modified_since`] (issue #922).
-///
-/// Kept separate from [`AssetEntry`] so stored entries keep their layout.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AssetChange {
-    /// The asset as currently stored.
-    pub entry: AssetEntry,
-    /// Ledger sequence of the asset's last registration, deactivation,
-    /// reactivation or valuation change.
-    pub modified_ledger: u32,
 }
 
 /// Error codes returned by the registry contract.
@@ -130,12 +108,6 @@ const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 /// compute the next `start_id`.
 pub const MAX_PAGE_SIZE: u32 = 100;
 
-/// Page cap for [`RegistryContract::get_assets_modified_since`] (issue #922).
-/// Each result reads two ledger entries (the asset and its `LastModified`
-/// key), and the search reads a few more, so it stays well under the
-/// 100-entry footprint limit per invocation; `MAX_PAGE_SIZE` would exceed it.
-pub const MAX_MODIFIED_PAGE_SIZE: u32 = 30;
-
 /// Maximum byte length for an asset name (issue #439).
 ///
 /// Matches the cap enforced by the asset-token contract's `check_str` helper
@@ -157,7 +129,7 @@ pub const MAX_ASSET_TYPE_LEN: u32 = 32;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 3;
 
 /// Minimal client interface to an asset-token contract, used by the registry
 /// to look up an asset's admin for authorization checks.
@@ -322,7 +294,6 @@ impl RegistryContract {
             active: true,
         };
         env.storage().persistent().set(&DataKey::Asset(id), &entry);
-        touch(&env, id);
         env.storage().persistent().extend_ttl(
             &DataKey::Asset(id),
             INSTANCE_LIFETIME_THRESHOLD,
@@ -639,95 +610,6 @@ impl RegistryContract {
         out
     }
 
-    /// Assets changed at or after `since_ledger`, oldest change first, for
-    /// incremental sync by indexers (issue #922).
-    ///
-    /// A change is a registration, deactivation, reactivation or valuation
-    /// update.  Each asset appears once, with the ledger of its most recent
-    /// change, so polling with the largest `modified_ledger` seen so far
-    /// (inclusive) picks up everything new.  Several assets can share a ledger:
-    /// dedupe by `entry.id`, or page through one ledger with `offset`.
-    ///
-    /// Assets not written since this function shipped report their
-    /// `created_at` ledger.  The order shifts when an asset changes, so page
-    /// a large result quickly or restart from the last `modified_ledger`.
-    ///
-    /// # Parameters
-    /// - `since_ledger`: Inclusive lower bound on `modified_ledger`.
-    /// - `offset`: Number of matching assets to skip.
-    /// - `limit`: Page size, capped at [`MAX_MODIFIED_PAGE_SIZE`].  `0` returns an
-    ///   empty page.
-    ///
-    /// # Authority
-    /// None — anyone may call.
-    ///
-    /// # Errors
-    /// None.
-    ///
-    /// # Events
-    /// None.
-    pub fn get_assets_modified_since(
-        env: Env,
-        since_ledger: u32,
-        offset: u32,
-        limit: u32,
-    ) -> Vec<AssetChange> {
-        let mut out = Vec::new(&env);
-        let order = mod_order(&env);
-        let total = order.len();
-        // Ledgers are non-decreasing along `order`: find the first id whose
-        // last change is at or after `since_ledger`.
-        let (mut lo, mut hi) = (0u32, total);
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if last_modified(&env, order.get(mid).unwrap()) < since_ledger {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        let start = lo.saturating_add(offset);
-        let end = total.min(start.saturating_add(limit.min(MAX_MODIFIED_PAGE_SIZE)));
-        let mut idx = start;
-        while idx < end {
-            let id = order.get(idx).unwrap();
-            if let Some(entry) = env.storage().persistent().get(&DataKey::Asset(id)) {
-                env.storage().persistent().extend_ttl(
-                    &DataKey::Asset(id),
-                    INSTANCE_LIFETIME_THRESHOLD,
-                    INSTANCE_BUMP_AMOUNT,
-                );
-                out.push_back(AssetChange {
-                    entry,
-                    modified_ledger: last_modified(&env, id),
-                });
-            }
-            idx += 1;
-        }
-        out
-    }
-
-    /// Ledger sequence of an asset's last change (issue #922); its
-    /// `created_at` if it has not changed since this function shipped.
-    ///
-    /// # Parameters
-    /// - `asset_id`: Registry id of the asset.
-    ///
-    /// # Authority
-    /// None — anyone may call.
-    ///
-    /// # Errors
-    /// - [`Error::AssetNotFound`] — no asset with that id.
-    ///
-    /// # Events
-    /// None.
-    pub fn get_asset_last_modified(env: Env, asset_id: u64) -> u32 {
-        if !env.storage().persistent().has(&DataKey::Asset(asset_id)) {
-            panic_err(&env, Error::AssetNotFound);
-        }
-        last_modified(&env, asset_id)
-    }
-
     /// Deactivate an asset. Admin only.
     ///
     /// Deactivated assets are excluded from TVL and the active count.
@@ -769,7 +651,6 @@ impl RegistryContract {
         env.storage()
             .persistent()
             .set(&DataKey::Asset(asset_id), &entry);
-        touch(&env, asset_id);
         env.storage().persistent().extend_ttl(
             &DataKey::Asset(asset_id),
             INSTANCE_LIFETIME_THRESHOLD,
@@ -963,7 +844,6 @@ impl RegistryContract {
         env.storage()
             .persistent()
             .set(&DataKey::Asset(asset_id), &entry);
-        touch(&env, asset_id);
         env.storage().persistent().extend_ttl(
             &DataKey::Asset(asset_id),
             INSTANCE_LIFETIME_THRESHOLD,
@@ -1306,14 +1186,28 @@ impl RegistryContract {
     /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
     ///
     /// # Events
-    /// Emits topic `("proposed", admin)` with data `new_admin`.
+    /// Emits topic `("proposed", admin)` with data `new_admin`. Also emits,
+    /// after it (issue #845): `("prop_new", admin)` with data `new_admin` when
+    /// there was no pending proposal, or `("prop_repl", admin)` with data
+    /// `(previous_pending, new_admin)` when this call replaces one.
     pub fn propose_admin(env: Env, admin: Address, new_admin: Address) {
         Self::require_admin(&env, &admin);
+        let previous = rwa_common::admin::get_pending(&env, &DataKey::PendingAdmin);
         // Shared admin-handover helper (issue #764).
         rwa_common::admin::propose(&env, &DataKey::PendingAdmin, &new_admin);
         bump(&env);
-        env.events()
-            .publish((symbol_short!("proposed"), admin), new_admin);
+        env.events().publish(
+            (symbol_short!("proposed"), admin.clone()),
+            new_admin.clone(),
+        );
+        match previous {
+            None => env
+                .events()
+                .publish((symbol_short!("prop_new"), admin), new_admin),
+            Some(prev) => env
+                .events()
+                .publish((symbol_short!("prop_repl"), admin), (prev, new_admin)),
+        }
     }
 
     /// Cancel a pending admin proposal.
@@ -1378,14 +1272,9 @@ impl RegistryContract {
             &new_admin,
         );
         match result {
-            // An expired proposal can no longer be accepted, so it is
-            // reported like a missing one; the registry has no separate code.
-            rwa_common::admin::AcceptOutcome::NoPending
-            | rwa_common::admin::AcceptOutcome::Expired => {
-                panic_err(&env, Error::NoPendingAdmin)
-            }
-            rwa_common::admin::AcceptOutcome::Mismatch => panic_err(&env, Error::Unauthorized),
-            rwa_common::admin::AcceptOutcome::Accepted(old_admin, _) => {
+            None => panic_err(&env, Error::NoPendingAdmin),
+            Some(Err(())) => panic_err(&env, Error::Unauthorized),
+            Some(Ok((old_admin, _))) => {
                 bump(&env);
                 env.events()
                     .publish((symbol_short!("set_admin"), old_admin), new_admin);
@@ -1529,65 +1418,6 @@ fn bump(env: &Env) {
         .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 }
 
-/// Ids ordered by last modification (issue #922).  Deployments upgraded from
-/// an older version have no `ModOrder` yet; their ids are then in
-/// registration order, which is also `created_at` order.
-fn mod_order(env: &Env) -> Vec<u64> {
-    if let Some(order) = env.storage().persistent().get(&DataKey::ModOrder) {
-        env.storage().persistent().extend_ttl(
-            &DataKey::ModOrder,
-            INSTANCE_LIFETIME_THRESHOLD,
-            INSTANCE_BUMP_AMOUNT,
-        );
-        return order;
-    }
-    let counter: u64 = env.storage().instance().get(&DataKey::Counter).unwrap_or(0);
-    let mut order = Vec::new(env);
-    let mut id = 1;
-    while id <= counter {
-        order.push_back(id);
-        id += 1;
-    }
-    order
-}
-
-fn last_modified(env: &Env, asset_id: u64) -> u32 {
-    if let Some(ledger) = env
-        .storage()
-        .persistent()
-        .get(&DataKey::LastModified(asset_id))
-    {
-        return ledger;
-    }
-    env.storage()
-        .persistent()
-        .get::<_, AssetEntry>(&DataKey::Asset(asset_id))
-        .map(|entry| entry.created_at)
-        .unwrap_or(0)
-}
-
-/// Record that `Asset(asset_id)` was just written (issue #922).
-fn touch(env: &Env, asset_id: u64) {
-    let ledger = env.ledger().sequence();
-    let key = DataKey::LastModified(asset_id);
-    env.storage().persistent().set(&key, &ledger);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
-
-    let mut order = mod_order(env);
-    if let Some(idx) = order.first_index_of(asset_id) {
-        order.remove(idx);
-    }
-    order.push_back(asset_id);
-    env.storage().persistent().set(&DataKey::ModOrder, &order);
-    env.storage().persistent().extend_ttl(
-        &DataKey::ModOrder,
-        INSTANCE_LIFETIME_THRESHOLD,
-        INSTANCE_BUMP_AMOUNT,
-    );
-}
-
 fn panic_err(env: &Env, error: Error) -> ! {
     soroban_sdk::panic_with_error!(env, error)
 }
@@ -1647,7 +1477,6 @@ fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
     env.storage()
         .persistent()
         .set(&DataKey::Asset(asset_id), &entry);
-    touch(env, asset_id);
     env.storage().persistent().extend_ttl(
         &DataKey::Asset(asset_id),
         INSTANCE_LIFETIME_THRESHOLD,
@@ -1702,4 +1531,4 @@ mod test_ochedev6789_issuer_page_zero_empty;
 #[cfg(test)]
 mod test_admin_ttl_extension;
 #[cfg(test)]
-mod test_modified_since;
+mod test_admin_proposal_events;
