@@ -32,7 +32,7 @@ topic (the event name symbol) from the tables below.
 | `burn` | `(burn!, from)` | `amount: i128` |
 | `approve` | `(approve!, from, spender)` | `(amount, expiration_ledger): (i128, u64)` |
 | `transfer_from` | `(transfer!, from, to)` | `(amount, new_from_bal, new_to_bal)` |
-| `pause` | `(pause!,)` | `caller: Address` |
+| `pause` | `(pause!, role)`, `role` is the symbol `admin` or `guardian` | `caller: Address` |
 | `unpause` | `(unpause!,)` | `admin: Address` |
 | `set_guardian` | `(guardian!,)` | `guardian: Option<Address>` |
 | `update_valuation` | `(valuation!,)` | `(old_valuation, new_valuation): (i128, i128)` |
@@ -48,6 +48,12 @@ Notes:
 - Self-transfers (including batch entries) emit the same `transfer` shape with
   `new_from_bal == new_to_bal == from_bal`.
 - `approve` emits an event even when `amount == 0` (allowance clearing).
+- `pause` names the role that triggered it in its second topic (issue #844,
+  asset-token `VERSION` 2). If one address is both admin and guardian, `admin`
+  is reported. The first topic and the data are unchanged, so matching on the
+  event name keeps working. An RPC `getEvents` filter that lists only the
+  `pause` topic matches events with exactly one topic: extend it with `*` or
+  `**`. `unpause` has no role topic because only the admin can call it.
 
 ## compliance (`contracts/compliance/src/lib.rs`)
 
@@ -78,6 +84,10 @@ Notes:
   it as a transition notification, not proof of deletion; use `prune_expired`
   to observe removal.
 - `hldfail` is emitted when the minimum holding period is still active.
+- A rejected token transfer or mint leaves **no** event behind, not even the
+  `expired` or `hldfail` its `is_allowed` check published: the whole
+  transaction is rolled back. Do not wait for an event to learn why a transfer
+  was refused; read `asset-token.check_eligibility` instead (issue #849).
 - `approved` carries the previous jurisdiction/expiry and a `was_suspended`
   flag so indexers can reconstruct re-approvals without a prior state read.
 - An `expires_at` of `0` is the never-expires sentinel.

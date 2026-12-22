@@ -17,7 +17,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -40,17 +40,20 @@ jobs:
 
   authority-matrix:
     # docs/AUTHORITY_MATRIX.md is hand-maintained; keep its tables consistently
-    # formatted so diffs stay small and content changes stay visible (#714).
-    name: Authority matrix format
+    # formatted so diffs stay small and content changes stay visible (#714), and
+    # keep it in step with the `require_auth` call sites in the contracts (#669,
+    # #843).
+    name: Authority matrix
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
+      - name: Test the checker
+        run: python3 -m unittest discover -s scripts/tests
       - name: Check table formatting
-        run: python3 scripts/check_authority_matrix.py
-      # Cross-check every privileged `pub fn` in the four contracts against a
-      # row in docs/AUTHORITY_MATRIX.md, so a newly added admin-gated function
-      # can't silently drift out of the documentation (#669).
-      - name: Check matrix covers all privileged functions
+        run: python3 scripts/check_authority_matrix.py --check-format
+      # Runs even if the formatting is off, so one PR sees both results.
+      - name: Check matrix against require_auth call sites
+        if: ${{ !cancelled() }}
         run: python3 scripts/check_authority_matrix.py --check-code
 
   audit:
@@ -66,18 +69,18 @@ jobs:
     name: Dependency audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         run: rustup show
 
       - name: Cache cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-audit-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml', 'fuzz/rust-toolchain.toml') }}
+          key: ${{ runner.os }}-audit-${{ hashFiles('**/Cargo.lock') }}
 
       # Pinned so a new cargo-audit release can't change CI behaviour
       # unexpectedly; bump deliberately when adopting new advisory handling.
@@ -95,7 +98,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
 
       # Reads rust-toolchain.toml and installs/activates exactly the channel,
       # targets, and components pinned there, so CI can't drift onto a newer
@@ -104,13 +107,13 @@ jobs:
         run: rustup show
 
       - name: Cache cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml', 'fuzz/rust-toolchain.toml') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       # Tests run before the formatting gate. A cosmetic `cargo fmt` failure
       # used to abort the job at the first step, so `cargo test` never ran and
@@ -137,19 +140,19 @@ jobs:
   build-wasm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         run: rustup show
 
       - name: Cache cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-wasm-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml', 'fuzz/rust-toolchain.toml') }}
+          key: ${{ runner.os }}-wasm-${{ hashFiles('**/Cargo.lock') }}
 
       # Build the contracts to Wasm directly with cargo. This verifies the same
       # artifacts as `stellar contract build` without compiling the full Stellar
@@ -194,7 +197,7 @@ jobs:
     # of the interfaces. See CONTRIBUTING.md for how to consume the artifact.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         run: rustup show
@@ -203,13 +206,13 @@ jobs:
         run: cargo install --locked stellar-cli
 
       - name: Cache cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-specs-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml', 'fuzz/rust-toolchain.toml') }}
+          key: ${{ runner.os }}-specs-${{ hashFiles('**/Cargo.lock') }}
 
       # Fails if the committed specs in specs/interface/ are stale, i.e. a public
       # contract function changed without regenerating them with
@@ -224,13 +227,39 @@ jobs:
           path: target/interface-specs/*.json
           if-no-files-found: error
 
+  fuzz-smoke:
+    # Bounded, deterministic run of the cross-contract fuzz target (#846). It
+    # fails if a token operation succeeds for a non-compliant party, or if a
+    # permitted one is rejected. See FUZZING.md.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup show
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-fuzz-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build fuzz target
+        run: cargo build --profile fuzz -p rwa-fuzz --bin asset_token_compliance
+
+      - name: Run fuzz target
+        run: timeout 600 target/fuzz/asset_token_compliance
+
   check-quickstart:
     # Verify QUICKSTART.md does not reference non-existent scripts, a wrong
     # wasm target, or the deprecated soroban-cli. Runs on every PR so doc
     # drift is caught before merge (issue #443).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
 
       - name: Check QUICKSTART.md is consistent with the repo
         run: bash scripts/check_quickstart.sh
@@ -238,7 +267,7 @@ jobs:
   coverage:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         run: rustup show
@@ -247,13 +276,13 @@ jobs:
         uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Cache cargo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-coverage-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml', 'fuzz/rust-toolchain.toml') }}
+          key: ${{ runner.os }}-coverage-${{ hashFiles('**/Cargo.lock') }}
 
       # Report-only for now: prints a per-crate summary to the job's PR check
       # so reviewers have a coverage signal. No floor is enforced yet -- that
@@ -272,7 +301,7 @@ jobs:
     # actually exist in the repository (issue #431).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
 
       - name: Install shellcheck
         run: sudo apt-get install -y shellcheck

@@ -180,7 +180,9 @@ cargo run --bin compliance_batch_allowlist
 ```
 
 Other compliance targets (`compliance_expiry`, `compliance_jurisdiction_race`,
-`compliance_is_allowed`) run the same way with their binary name. To add a
+`compliance_is_allowed`) run the same way with their binary name.
+`asset_token_compliance` runs the real asset-token and compliance contracts
+together against an independent model of the rules (issue #846). To add a
 target, create a file under `fuzz/fuzz_targets/`, register it as a `[[bin]]` in
 `fuzz/Cargo.toml`, and list it in [FUZZING.md](FUZZING.md).
 
@@ -428,8 +430,11 @@ needs **no changes** because it only calls `is_allowed`.
 
 1. **Add state** if needed — extend the `DataKey` enum (e.g. a new
    `MinInvestment(Address)` key) and a setter guarded by `require_admin`.
-2. **Enforce it in `is_allowed`** — add a check that returns `false` when the
-   rule is violated. Keep `is_allowed` total (never panic).
+2. **Enforce it in `evaluate`** (`contracts/compliance/src/eligibility.rs`) — add
+   a check that returns a denial when the rule is violated, and a reason for it
+   at the end of `Eligibility` in `contracts/common/src/eligibility.rs`.
+   `is_allowed` and `eligibility_of` both follow from it. Keep `evaluate` total
+   (never panic).
 3. **Emit an event** for the admin action so indexers can track it.
 4. **Add tests** — a happy path plus a rejection path (see
    `contracts/compliance/src/test.rs` for the pattern, e.g.

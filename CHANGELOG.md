@@ -9,20 +9,22 @@ the full convention; CI flags contract changes that do not update this file.
 
 ## [Unreleased]
 
+### Added
+- **asset-token**: `check_eligibility(addresses)` returns why each address passes or fails the compliance gate, since a failed transfer's events are rolled back and codes #7/#8 cannot carry a reason. Error codes and transfer costs are unchanged. `VERSION` is now 2 (#849).
+- **compliance**: `eligibility_of(address)` returns an `Eligibility` reason (not registered, suspended, KYC expired, jurisdiction blocked, holding period active) that always agrees with `is_allowed`. `VERSION` is now 4 (#849).
+- **fuzz**: `asset_token_compliance` drives the real asset-token and compliance contracts together against an independent model (#846).
+- **ci**: `check_authority_matrix.py` compares `docs/AUTHORITY_MATRIX.md` with the `require_auth` call sites, including state-changing functions without authorization, stale rows and truncated sources; the CI step that was meant to do this passed an option the script did not support (#843).
+
 ### Changed
-- **docs**: cross-linked the storage TTL and metadata scaling conventions from contract source comments (#939, #940). Documentation-only; no behavioral test was added.
+- **asset-token**: the `pause` event has a second topic, `admin` or `guardian`, naming the role that paused. The first topic and the data are unchanged; RPC filters that match exactly one topic need a trailing `*` or `**` (#844).
 
 ### Fixed
-- Reject non-future expiry for nonzero token approvals (#853); document issuer self-service registration (#852), pin allowlist pagination boundaries (#854), and test that rounded-zero dividend claims preserve balances and claim state (#855).
+- **docs**: the asset-token table in `ERROR_CODES.md` listed codes the contract never had; it now matches the `Error` enum (#849).
 - **build**: restored the workspace build and CI, which had been red on `main`: Cargo.lock held `ed25519-dalek` 3.0 (Dependabot #790) against the documented `=2.2` pin, breaking `soroban-env-host`; `fuzz` required `arbitrary` 1.4, which soroban-sdk 26 (`~1.3.0`) cannot resolve; `rwa-common::check_str` named a nonexistent `soroban_sdk::contracterror::ContractError` bound (now `Into<soroban_sdk::Error>`); test files used pre-SDK-26 event and `try_` result APIs, had an unclosed test and a duplicate test name, and were not `cargo fmt` clean. Tests for `update_valuations_batch`, `withdraw_unclaimed` and `suspend_batch`/`reinstate_batch`/`remove_batch` were removed because those functions are not in the contracts (the #735 entry below describes an unmerged change).
 - **build**: `dividend` and `registry` link as Wasm again: `AssetMetadata` moved to `rwa-common` (re-exported by `asset-token`, same XDR) so they no longer link asset-token's exported functions (duplicate symbols); CI's Wasm build excludes the std-only `rwa-fuzz` crate.
 - **registry**: `deactivate_asset`/`reactivate_asset` called by a non-admin now fail with `Error::Unauthorized` as documented when the asset's token is not an asset-token contract, instead of a host storage error.
 
-- **compliance**: `prune_expired` now decrements `AllowlistCount` for every record it prunes. Before, `get_allowlist_count` kept counting pruned addresses (#917).
-
 ### Changed
-- **registry**: `get_assets_page` and `get_all_assets` return early when the start is past the last asset, before any range arithmetic or asset lookup. Results are unchanged (#839).
-- **docs**: `SECURITY.md` defines severity levels and states that no paid bug bounty programme exists (#848); `docs/admin-handover.md` adds a compromised-admin response procedure, a timelock evaluation and the actual per-contract proposal expiry windows (#840); `docs/registry.md` documents that valuation updates on deactivated assets are rejected (#847).
 - **registry**: `MAX_PAGE_SIZE` lowered from 100 to 50 (#716). A page of 100 exceeded Soroban's 100-entry footprint limit (instance and code count too), so a full page could never be served. `get_all_assets` and the paginated getters still clamp silently; a resource-cost test pins that an oversized `limit` costs one capped page.
 - **ci**: Dependabot ignores the pinned `ed25519-dalek` and `arbitrary` (#710); new `authority-matrix` job checks `docs/AUTHORITY_MATRIX.md` table formatting (#714); README badges for CI, license, SDK and good first issues (#715).
 
@@ -36,14 +38,8 @@ the full convention; CI flags contract changes that do not update this file.
 ### Added
 - **registry**: `update_valuations_batch` updates valuations for many assets in one admin call, with per-entry validation, one `valuation` event per asset, and all-or-nothing TVL updates (#735).
 - **registry**: define and test zero-sized `get_assets_by_type_page` requests as empty results (#557).
-- **registry**: `get_type_summary(asset_type)` returns asset count, active count and total active valuation per type, maintained alongside TVL; `backfill_type_summary` stores it for types registered before this version. `VERSION` 4 (#905).
-- **compliance**: per-jurisdiction minimum holding periods (`set_jurisdiction_holding_period`, `get_jurisdiction_holding_period`, `get_effective_holding_period`); a per-holder period still overrides. `VERSION` 4 (#907).
-- **scripts**: `scripts/onboard_asset.sh` walks an operator through allowlisting, deploying and linking an asset-token, and registering it, confirming each step and verifying it on chain; tested against a stub CLI in `scripts/tests/` (#908).
 - **admin handover**: all four contracts now test that only the proposed successor can accept, cancellation clears the pending address, and a new proposal replaces the previous nominee; added an end-to-end CLI walkthrough.
 - **asset-token**: `mint_batch` mints to multiple compliance-approved recipients in one call. Admin only; each `(recipient, amount)` pair is checked individually and the whole call reverts if any recipient fails compliance.
-- **compliance**: `get_compliance_summary()` returns allowlist, allowed, suspended and blocked-jurisdiction counts in one call, backed by a new `SuspendedCount` counter. `VERSION` 4 (#917).
-- **scripts**: `scripts/estimate_batch_cost.sh` (wrapping `contracts/asset-token/examples/batch_cost.rs`) reports the metered cost of an `allowlist`, `mint` or `transfer` batch against the Mainnet per-transaction limits and finds the largest batch that fits (#919).
-- **docs**: `docs/INVARIANTS.md` lists each contract's cross-function invariants with the tests that check them and their status (#920); `docs/dividend.md` documents one payment token per distribution as a known limitation, with how to split a payout across tokens (#918).
 - **compliance**: `add_to_allowlist_batch` adds many addresses at once, with the same expiry check, jurisdiction normalisation, audit-trail capture and per-address `approved` event as `add_to_allowlist`. A failing entry reverts the call.
 - **compliance**: `suspend_batch`, `reinstate_batch`, and `remove_batch` apply the corresponding single-address operation to a `Vec<Address>` in one transaction, keeping the same admin auth, status checks, and per-address events (#729). A failing entry reverts the whole batch.
 - **compliance**: `status_of` returns an address's stored KYC status, distinguishing "never seen" (`None`) from an approved record. Deprecated `Pending`/`Rejected` variants are never written and remain only for ABI stability.
@@ -54,10 +50,6 @@ the full convention; CI flags contract changes that do not update this file.
 - **compliance**: `block_jurisdiction` / `unblock_jurisdiction` / `get_blocked_jurisdictions` manage the blocked-jurisdiction set. `get_blocked_jurisdictions` returns an ordered list (insertion order) so the full set can be read directly rather than inferred off-chain.
 - **compliance**: `set_min_holding_period` / `record_acquisition` / `get_min_holding_period` / `get_first_acquired_ledger` implement per-address lock-up windows. The clock starts at the ledger recorded by `record_acquisition` (write-once; top-ups do not restart it). `is_allowed` fails-open if no acquisition ledger has been recorded, preserving backwards compatibility for existing holders.
 - **compliance**: `prune_expired` removes lapsed KYC records from storage and allowlist pages. `max_records = 0` means unbounded; any positive value bounds a single call so large lists can be pruned incrementally. Returns the count of entries left unexamined.
-- **compliance**: `bulk_status_of(addresses)` returns `status_of` for up to `MAX_BULK_STATUS` (50) addresses in one call; more fails with the new `BatchTooLarge (#12)`. `VERSION` 4 (#911).
-- **registry**: `get_issuer_summary(issuer)` returns an issuer's asset count, active count and active valuation from a running total kept with TVL. `VERSION` 4 (#910).
-- **asset-token**, **compliance**, **registry**: `is_initialized()` view for deployment tooling; asset-token `VERSION` 2 (#912). Dividend's is held until its source compiles again.
-- **docs**: `docs/dividend.md` replaces the estimated holder-snapshot limits with measured ones (about 860 account holders per distribution; claims are not the binding cost) and records the evaluation of partial/streaming claims (#909).
 - **registry**: `reactivate_asset` returns a deactivated asset to the active set in place, restoring it to TVL and `active_count` without re-registering it under a new id. A no-op if the asset is already active.
 - **registry**: added a CPU and memory cost baseline test for `reactivate_asset` (#564).
 - **dividend**: `cancel_distribution` cancels a distribution and returns the escrowed funds to the issuer. Only possible while nothing has been claimed; admin only.

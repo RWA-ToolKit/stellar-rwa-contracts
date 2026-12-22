@@ -131,8 +131,17 @@ Errors: `RecordNotFound (#3)`, `Unauthorized (#5)`.
 
 ### `is_allowed(address) -> bool`
 The gate used by the asset token. Returns `true` **iff** the address has a
-record that is `Approved`, not expired, and whose jurisdiction is not blocked.
-Never panics.
+record that is `Approved`, not expired, whose jurisdiction is not blocked, and
+whose minimum holding period, if any, has elapsed. Never panics.
+
+### `eligibility_of(address) -> Eligibility`
+Why `is_allowed` returns what it does: `Allowed`, or the first failing rule
+(`NotRegistered`, `Suspended`, `KycExpired`, `JurisdictionBlocked`,
+`HoldingPeriodActive`, `NotApproved`). Both functions share one evaluation, so
+they always agree. `status_of` is not enough for this, because it returns the
+stored status: an expired or blocked holder still reads `Approved`. The numeric
+values are listed in
+[asset-token.md](asset-token.md#why-was-a-transfer-rejected-issue-849).
 
 ### `get_record(address) -> Option<KycRecord>`
 Raw record, or `None`.
