@@ -126,6 +126,11 @@ const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 /// compute the next `start_id`.
 pub const MAX_PAGE_SIZE: u32 = 100;
 
+/// Maximum number of entries returned by legacy unpaginated issuer/type
+/// views. Callers needing more entries must use the corresponding `_page`
+/// getter (issue #856).
+pub const MAX_UNPAGINATED_VIEW_SIZE: u32 = MAX_PAGE_SIZE;
+
 /// Maximum byte length for an asset name (issue #439).
 ///
 /// Matches the cap enforced by the asset-token contract's `check_str` helper
@@ -423,7 +428,8 @@ impl RegistryContract {
     /// assets; use the `active` field on each [`AssetEntry`] to filter if
     /// needed.
     ///
-    /// The result is capped at [`MAX_PAGE_SIZE`] entries (issue #310). For
+    /// The result is capped at [`MAX_UNPAGINATED_VIEW_SIZE`] entries (issue
+    /// #856). For
     /// issuers with more assets than that, use
     /// [`Self::get_assets_by_issuer_page`] to page through the full list.
     ///
@@ -444,7 +450,7 @@ impl RegistryContract {
     /// None.
     pub fn get_assets_by_issuer(env: Env, issuer: Address) -> Vec<AssetEntry> {
         let ids = Self::index_ids(&env, &DataKey::IssuerIndex(issuer));
-        Self::fetch_assets_page(&env, &ids, 0, MAX_PAGE_SIZE)
+        Self::fetch_assets_page(&env, &ids, 0, MAX_UNPAGINATED_VIEW_SIZE)
     }
 
     /// A page of assets registered by a given issuer (issue #430).
@@ -514,7 +520,8 @@ impl RegistryContract {
     /// ever be registered (see `validate_asset_type`), a query must match one
     /// of those canonical strings exactly to return any results.
     ///
-    /// The result is capped at [`MAX_PAGE_SIZE`] entries (issue #310). For
+    /// The result is capped at [`MAX_UNPAGINATED_VIEW_SIZE`] entries (issue
+    /// #856). For
     /// types with more assets than that, use [`Self::get_assets_by_type_page`]
     /// to page through the full list.
     ///
@@ -535,7 +542,7 @@ impl RegistryContract {
     /// None.
     pub fn get_assets_by_type(env: Env, asset_type: String) -> Vec<AssetEntry> {
         let ids = Self::index_ids(&env, &DataKey::TypeIndex(asset_type));
-        Self::fetch_assets_page(&env, &ids, 0, MAX_PAGE_SIZE)
+        Self::fetch_assets_page(&env, &ids, 0, MAX_UNPAGINATED_VIEW_SIZE)
     }
 
     /// A page of assets of a given type (issue #430).
