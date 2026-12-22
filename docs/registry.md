@@ -73,6 +73,15 @@ and reports total value locked (TVL).
 - `total_value_locked() -> i128` — sum of `valuation` over active assets.
   O(1): maintained as a running total updated on register, deactivate and
   reactivate, never recomputed by iterating the registry.
+- `get_type_summary(asset_type) -> TypeSummary` — `asset_count` (all
+  registered), `active_count` and `total_valuation` (active only) for one
+  asset type, so TVL can be broken down by type in one read (issue #905).
+  Maintained like `total_value_locked`; the per-type totals sum to it. A type
+  registered before this view existed is computed from its assets on each
+  call until `backfill_type_summary` stores it.
+- `backfill_type_summary(admin, asset_type) -> TypeSummary` — admin auth;
+  computes and stores the summary for a type that predates it (one read per
+  asset of the type), after which writes keep it current. Emits `typesum`.
 - `asset_count() -> u64` — total registrations, active or not.
 - `active_count() -> u64` — registrations currently active.
 - `get_total_asset_count() -> u32` — same as `asset_count` but typed as `u32`;

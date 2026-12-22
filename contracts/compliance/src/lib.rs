@@ -128,6 +128,10 @@ enum DataKey {
     /// Maximum holding, in basis points of total supply, permitted for one
     /// jurisdiction (issue #737). Absent means uncapped.
     JurisdictionCap(String),
+    /// Minimum holding period, in ledgers, for every holder whose KYC record
+    /// is in this jurisdiction (issue #907). A holder's own
+    /// `MinHoldingPeriod` overrides it. Absent means none.
+    JurisdictionHoldingPeriod(String),
 }
 
 /// Max addresses per allowlist page (issue #177). Bounds the size of any single
@@ -202,13 +206,37 @@ pub const ADMIN_PROPOSAL_TTL_LEDGERS: u32 = 7 * DAY_IN_LEDGERS;
 mod test_rdj_readd_suspended;
 #[cfg(test)]
 mod test_jhaydeeee_record_acquisition;
+#[cfg(test)]
+mod test_jurisdiction_holding_period;
+
+/// Holding period for a (normalized) jurisdiction, extending its TTL on read.
+fn jurisdiction_holding_period(env: &Env, jurisdiction: &String) -> Option<u64> {
+    let key = DataKey::JurisdictionHoldingPeriod(jurisdiction.clone());
+    let value: Option<u64> = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage().persistent().extend_ttl(
+            &key,
+            INSTANCE_LIFETIME_THRESHOLD,
+            INSTANCE_BUMP_AMOUNT,
+        );
+    }
+    value
+}
+
+/// The holder's own period if set, else their jurisdiction's (issue #907).
+fn effective_holding_period(env: &Env, holder: &Address, jurisdiction: &String) -> Option<u64> {
+    env.storage()
+        .persistent()
+        .get::<DataKey, u64>(&DataKey::MinHoldingPeriod(holder.clone()))
+        .or_else(|| jurisdiction_holding_period(env, jurisdiction))
+}
 
 #[cfg(test)]
 mod test_valreb_suspend_batch;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[contract]
 pub struct ComplianceContract;
@@ -676,7 +704,7 @@ impl ComplianceContract {
         if env
             .storage()
             .persistent()
-            .get(&DataKey::Blocked(record.jurisdiction))
+            .get(&DataKey::Blocked(record.jurisdiction.clone()))
             .unwrap_or(false)
         {
             return false;
@@ -690,11 +718,9 @@ impl ComplianceContract {
         // for the burn address. If no `FirstAcquiredLedger` entry exists we
         // fail-open (treat the period as satisfied) so existing holders whose
         // acquisition was never recorded are not inadvertently locked out.
-        if let Some(min_ledgers) = env
-            .storage()
-            .persistent()
-            .get::<DataKey, u64>(&DataKey::MinHoldingPeriod(address.clone()))
-        {
+        // The period is the holder's own override if set, else the one
+        // configured for the holder's jurisdiction (issue #907).
+        if let Some(min_ledgers) = effective_holding_period(&env, &address, &record.jurisdiction) {
             if min_ledgers > 0 {
                 if let Some(first_acquired) = env
                     .storage()
@@ -1677,6 +1703,91 @@ impl ComplianceContract {
             );
         }
         value
+    }
+
+    /// Set (or clear) the minimum holding period for a jurisdiction
+    /// (issue #907). Admin only.
+    ///
+    /// Applies to every holder whose KYC record is in `jurisdiction` and who
+    /// has no per-holder period of their own: a value set with
+    /// [`Self::set_min_holding_period`] always takes precedence, whether it
+    /// is shorter or longer.  This lets, for example, Reg D and Reg S holders
+    /// carry different lock-ups without configuring every holder.
+    /// `min_ledgers = 0` removes the jurisdiction's requirement.  The clock is
+    /// the same `record_acquisition` ledger used by the per-holder period.
+    ///
+    /// # Parameters
+    /// - `admin`: Current admin address.  Must authorize the call.
+    /// - `jurisdiction`: ISO-3166-1 alpha-2 code; normalized like
+    ///   [`Self::block_jurisdiction`] (case-insensitive).
+    /// - `min_ledgers`: Minimum ledgers after first acquisition; `0` clears.
+    ///
+    /// # Authority
+    /// `admin` must be the stored admin and must sign the transaction.
+    ///
+    /// # Errors
+    /// - [`Error::NotInitialized`] — contract not yet initialized.
+    /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
+    /// - [`Error::InvalidJurisdiction`] — `jurisdiction` is not two letters.
+    ///
+    /// # Events
+    /// Emits topic `("jurhld", jurisdiction)` with data `min_ledgers`, also
+    /// when clearing.
+    pub fn set_jurisdiction_holding_period(
+        env: Env,
+        admin: Address,
+        jurisdiction: String,
+        min_ledgers: u64,
+    ) {
+        require_admin(&env, &admin);
+        let jurisdiction = normalize_jurisdiction(&env, &jurisdiction);
+        let key = DataKey::JurisdictionHoldingPeriod(jurisdiction.clone());
+        if min_ledgers == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            env.storage().persistent().set(&key, &min_ledgers);
+            env.storage().persistent().extend_ttl(
+                &key,
+                INSTANCE_LIFETIME_THRESHOLD,
+                INSTANCE_BUMP_AMOUNT,
+            );
+        }
+        bump_instance(&env);
+        env.events()
+            .publish((symbol_short!("jurhld"), jurisdiction), min_ledgers);
+    }
+
+    /// The minimum holding period configured for a jurisdiction, if any
+    /// (issue #907).  `jurisdiction` is normalized as on the setter.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// - [`Error::InvalidJurisdiction`] — `jurisdiction` is not two letters.
+    pub fn get_jurisdiction_holding_period(env: Env, jurisdiction: String) -> Option<u64> {
+        let jurisdiction = normalize_jurisdiction(&env, &jurisdiction);
+        jurisdiction_holding_period(&env, &jurisdiction)
+    }
+
+    /// The holding period that applies to `holder` (issue #907): their own
+    /// period if set, otherwise their KYC jurisdiction's, otherwise `None`.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// None.
+    pub fn get_effective_holding_period(env: Env, holder: Address) -> Option<u64> {
+        let jurisdiction = env
+            .storage()
+            .persistent()
+            .get::<_, KycRecord>(&DataKey::Record(holder.clone()))
+            .map(|record| record.jurisdiction);
+        match jurisdiction {
+            Some(jurisdiction) => effective_holding_period(&env, &holder, &jurisdiction),
+            None => Self::get_min_holding_period(env, holder),
+        }
     }
 }
 

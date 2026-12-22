@@ -22,6 +22,15 @@ own copies.
 Deployments are produced by `scripts/deploy.sh`; copy the printed ids into the
 table above.
 
+To onboard another asset onto deployed compliance and registry contracts, use
+`scripts/onboard_asset.sh`. It allowlists the issuer and the initial holders
+(`HOLDERS_FILE`, a CSV of `address,jurisdiction[,expires_at]`), deploys and
+initializes the asset-token against the given compliance contract (or reuses
+`ASSET_TOKEN_ID`), and registers it. It asks before each step and reads each
+result back, stopping on the first mismatch. Settings are documented at the
+top of the script; `DRY_RUN=1` prints the commands without sending anything.
+Its tests run against a stub CLI: `bash scripts/tests/onboard_asset_test.sh`.
+
 ## Mainnet
 
 No mainnet contract ids have been published in this repository.

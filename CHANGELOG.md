@@ -30,6 +30,9 @@ the full convention; CI flags contract changes that do not update this file.
 ### Added
 - **registry**: `update_valuations_batch` updates valuations for many assets in one admin call, with per-entry validation, one `valuation` event per asset, and all-or-nothing TVL updates (#735).
 - **registry**: define and test zero-sized `get_assets_by_type_page` requests as empty results (#557).
+- **registry**: `get_type_summary(asset_type)` returns asset count, active count and total active valuation per type, maintained alongside TVL; `backfill_type_summary` stores it for types registered before this version. `VERSION` 4 (#905).
+- **compliance**: per-jurisdiction minimum holding periods (`set_jurisdiction_holding_period`, `get_jurisdiction_holding_period`, `get_effective_holding_period`); a per-holder period still overrides. `VERSION` 4 (#907).
+- **scripts**: `scripts/onboard_asset.sh` walks an operator through allowlisting, deploying and linking an asset-token, and registering it, confirming each step and verifying it on chain; tested against a stub CLI in `scripts/tests/` (#908).
 - **admin handover**: all four contracts now test that only the proposed successor can accept, cancellation clears the pending address, and a new proposal replaces the previous nominee; added an end-to-end CLI walkthrough.
 - **asset-token**: `mint_batch` mints to multiple compliance-approved recipients in one call. Admin only; each `(recipient, amount)` pair is checked individually and the whole call reverts if any recipient fails compliance.
 - **compliance**: `add_to_allowlist_batch` adds many addresses at once, with the same expiry check, jurisdiction normalisation, audit-trail capture and per-address `approved` event as `add_to_allowlist`. A failing entry reverts the call.
