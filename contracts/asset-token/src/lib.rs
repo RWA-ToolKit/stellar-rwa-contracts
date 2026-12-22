@@ -794,7 +794,10 @@ impl AssetTokenContract {
         if Self::is_paused_now(&env, &meta) {
             panic_err(&env, Error::Paused);
         }
-        if amount > 0 && expiration_ledger < env.ledger().sequence() {
+        // A non-zero allowance must survive at least one future ledger.  Do
+        // not turn a stale (or current-ledger) expiry into a zero-TTL entry:
+        // that is indistinguishable from a successful approval to callers.
+        if amount > 0 && expiration_ledger <= env.ledger().sequence() {
             panic_err(&env, Error::InvalidInput);
         }
         let key = DataKey::Allowance(from.clone(), spender.clone());
@@ -806,7 +809,9 @@ impl AssetTokenContract {
             },
         );
         if amount > 0 {
-            let live_for = expiration_ledger.saturating_sub(env.ledger().sequence());
+            // Validated above, so subtraction is exact rather than silently
+            // saturating a stale expiration to zero.
+            let live_for = expiration_ledger - env.ledger().sequence();
             env.storage()
                 .temporary()
                 .extend_ttl(&key, live_for, live_for);

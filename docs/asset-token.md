@@ -1,5 +1,9 @@
 # Asset Token — SEP-41 Conformance Audit
 
+Non-zero approvals require expiration strictly after the current ledger.
+Current or past expirations fail with `InvalidInput (#10)` before storage
+changes. Zero amounts still clear allowances regardless of expiration.
+
 This document tracks conformance of `contracts/asset-token/src/lib.rs` against
 the [SEP-41](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0041.md)
 fungible token interface, as required for the web app's allowance-reading

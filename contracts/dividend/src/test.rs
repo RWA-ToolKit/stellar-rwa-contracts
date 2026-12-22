@@ -234,6 +234,15 @@ fn test_zero_decimal_asset_small_claim_rounds_to_zero() {
 
     // 1 payment unit * 1 asset unit / 1000 snapshot units floors to zero.
     assert_eq!(ctx.dividend.claimable(&id, &ctx.h1), 0);
+    let escrow_before = pay_balance(&ctx, &ctx.dividend.address);
+    assert_eq!(
+        ctx.dividend.try_claim(&id, &ctx.h1),
+        Err(Ok(Error::NothingToClaim.into()))
+    );
+    assert!(!ctx.dividend.has_claimed(&id, &ctx.h1));
+    assert_eq!(ctx.dividend.get_distribution(&id).distributed, 0);
+    assert_eq!(pay_balance(&ctx, &ctx.h1), 0);
+    assert_eq!(pay_balance(&ctx, &ctx.dividend.address), escrow_before);
 }
 
 proptest! {
