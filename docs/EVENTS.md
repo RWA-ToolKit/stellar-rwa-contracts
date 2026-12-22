@@ -137,6 +137,7 @@ Notes:
 | `propose_admin` (replaces a pending proposal) | `(prop_repl!, admin)` | `(previous_admin, new_admin): (Address, Address)` |
 | `cancel_admin_proposal` | `(cancelled!, admin)` | `()` |
 | `accept_admin` | `(set_admin!, old_admin)` | `new_admin: Address` |
+| `transfer_issuer` | `(issuer!, asset_id)` | `(old_issuer, new_issuer): (Address, Address)` |
 
 Notes:
 

@@ -144,6 +144,12 @@ const MAX_SYMBOL_LEN: u32 = 16;
 const MAX_ASSET_TYPE_LEN: u32 = 32;
 const MAX_DESC_LEN: u32 = 256;
 
+/// Largest `decimals` accepted by `initialize` (issue #916). 18 matches the
+/// common ERC-20 / SEP-41 convention and keeps `10^decimals` (about 2^60) far
+/// inside `i128`, so a consumer scaling amounts by it cannot overflow on the
+/// scale factor alone. Stellar classic assets use 7, and most RWA tokens 0–7.
+pub const MAX_DECIMALS: u32 = 18;
+
 #[cfg(test)]
 mod test_valreb_transfer_from_allowance;
 
@@ -175,7 +181,7 @@ mod test_jhaydeeee_transfer_batch;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[contract]
 pub struct AssetTokenContract;
@@ -216,7 +222,8 @@ impl AssetTokenContract {
     /// - `symbol`: Ticker symbol (1–16 bytes).
     /// - `asset_type`: Asset class, e.g. `"real_estate"` (1–32 bytes).
     /// - `total_supply`: Total tokens to mint.  Must be ≥ 0.
-    /// - `decimals`: Decimal precision of token amounts.
+    /// - `decimals`: Decimal precision of token amounts, `0..=MAX_DECIMALS`
+    ///   (18).
     /// - `compliance_contract`: Address of the compliance contract that gates
     ///   transfers and mints.
     /// - `asset_description`: Free-text description of the asset (1–256 bytes).
@@ -229,7 +236,7 @@ impl AssetTokenContract {
     /// - [`Error::AlreadyInitialized`] — contract was already initialized.
     /// - [`Error::InvalidAmount`] — `total_supply` or `valuation` is negative.
     /// - [`Error::InvalidInput`] — any string field is empty or exceeds its
-    ///   maximum length.
+    ///   maximum length, or `decimals` exceeds [`MAX_DECIMALS`].
     /// - [`Error::RecipientNotCompliant`] — `admin` is not approved on the
     ///   compliance contract.
     ///
@@ -263,6 +270,12 @@ impl AssetTokenContract {
         check_str(&env, &symbol, 1, MAX_SYMBOL_LEN);
         check_str(&env, &asset_type, 1, MAX_ASSET_TYPE_LEN);
         check_str(&env, &asset_description, 1, MAX_DESC_LEN);
+        // Bound `decimals` so downstream scaling by 10^decimals stays sane
+        // (issue #916). It is fixed for the token's lifetime: there is no
+        // setter, so this is the only place it needs checking.
+        if decimals > MAX_DECIMALS {
+            panic_err(&env, Error::InvalidInput);
+        }
         // The admin must be allowed to hold the initial supply.
         if !Self::compliant(&env, &compliance_contract, &admin) {
             panic_err(&env, Error::RecipientNotCompliant);
@@ -1502,6 +1515,8 @@ impl AssetTokenContract {
 
 #[cfg(test)]
 mod test_frozen_balance;
+#[cfg(test)]
+mod test_decimals;
 #[cfg(test)]
 mod test_jurisdiction_cap;
 #[cfg(test)]

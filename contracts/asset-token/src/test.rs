@@ -1584,10 +1584,12 @@ fn test_guardian_survives_ttl_boundary() {
     );
 }
 
-// ---- extreme `decimals` documentation test ----
+// ---- largest `decimals` with an extreme supply ----
 //
-// `initialize` accepts any `u32` for `decimals` with no upper-bound
-// validation. `decimals` is stored as opaque metadata by this contract and is
+// Issue #916 bounded `decimals` at `MAX_DECIMALS` (18); values above it are
+// rejected (see `test_decimals.rs`). This test keeps the original intent at
+// the new limit. Before #916, `initialize` accepted any `u32`.
+// `decimals` is stored as opaque metadata by this contract and is
 // never used in on-chain arithmetic here (balances/`total_supply` are raw
 // `i128` units, independent of `decimals`), so a huge `decimals` value does
 // not by itself overflow anything inside asset-token. The risk is entirely
@@ -1595,14 +1597,12 @@ fn test_guardian_survives_ttl_boundary() {
 // `total_amount * basis` scaled by `10^decimals`, as `dividend` effectively
 // does when interpreting amounts) that treats `decimals` as bounded (e.g.
 // `<= 18`, matching typical token conventions) could overflow or produce
-// nonsensical results. This test documents *current* behavior: `initialize`
-// happily accepts `decimals = 255` (u8::MAX, an extreme but valid `u32`)
-// alongside a large `total_supply` and `valuation`, and all reads
-// (`get_metadata`, `total_supply`, `balance`) remain internally consistent.
-// If an upper bound is added later (closing this gap), this test's
-// expectations should change from "accepted" to "rejected".
+// nonsensical results. This test checks that the largest accepted value,
+// `decimals = MAX_DECIMALS`, works alongside a large `total_supply` and
+// `valuation`, and that all reads (`get_metadata`, `total_supply`,
+// `balance`) remain internally consistent.
 #[test]
-fn test_extreme_decimals_accepted_with_large_supply_and_valuation() {
+fn test_max_decimals_accepted_with_large_supply_and_valuation() {
     let env = Env::default();
     env.mock_all_auths();
 
@@ -1620,7 +1620,7 @@ fn test_extreme_decimals_accepted_with_large_supply_and_valuation() {
     // inconsistent reads in asset-token's own storage/arithmetic.
     let huge_supply: i128 = 170_141_183_460_469_231_731_687_303_715_884_105_727 / 2;
     let huge_valuation: i128 = huge_supply;
-    let extreme_decimals: u32 = 255;
+    let extreme_decimals: u32 = MAX_DECIMALS;
 
     token.initialize(
         &admin,
@@ -1630,7 +1630,7 @@ fn test_extreme_decimals_accepted_with_large_supply_and_valuation() {
         &huge_supply,
         &extreme_decimals,
         &compliance_id,
-        &String::from_str(&env, "Documents current no-upper-bound decimals behavior"),
+        &String::from_str(&env, "Largest accepted decimals with an extreme supply"),
         &huge_valuation,
     );
 

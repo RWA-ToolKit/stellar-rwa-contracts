@@ -1,9 +1,5 @@
 # Registry Contract
 
-**Who should read this:** Integrators using registry reads and pagination,
-issuer operators registering or updating assets, and auditors reviewing
-registry authorization, validation, and duplicate-registration rules.
-
 A canonical on-chain index of every tokenized asset on the platform. Each issuer
 registers their asset-token contract; the registry assigns an incrementing id
 and reports total value locked (TVL).
@@ -34,14 +30,6 @@ and reports total value locked (TVL).
   counted in UTF-8 bytes, so multibyte characters consume more than one byte
   toward the limit. Rejects `token_contract` values already registered under
   another id with `DuplicateAsset (#9)` — see "Duplicate registration" below.
-  Registration is deliberately **issuer self-service**: the registry verifies
-  `issuer` authorization, but does not call a compliance contract or infer a
-  jurisdiction/allowlist status for that address. Compliance is enforced by
-  the asset-token contract at transfer and issuance boundaries; the registry
-  remains a neutral catalogue and can therefore contain an inactive or
-  compliance-restricted issuer's historical registration. Integrators that
-  require a currently-compliant issuer must query the relevant compliance
-  contract in addition to this registry entry.
 - `get_asset(asset_id) -> AssetEntry` — `AssetNotFound (#4)`.
 - `get_assets_by_issuer(issuer) -> Vec<AssetEntry>` — returns the first
   page (up to `MAX_PAGE_SIZE` = 50 entries) of assets registered by this
@@ -62,20 +50,9 @@ and reports total value locked (TVL).
 - `get_all_assets(start_id, limit) -> Vec<AssetEntry>` — returns ids
   `[start_id, start_id + limit)`, capped at the current counter and at
   `MAX_PAGE_SIZE` (50) regardless of the requested `limit`. Page through the
-  full registry by calling again with `start_id + <count returned>`. Ids are
-  1-based, so a `start_id` above `asset_count()` returns empty without any asset
-  lookups. A small
+  full registry by calling again with `start_id + <count returned>`. A small
   registry that fits in one page keeps working with a single call
   (`start_id = 1`, a large `limit`).
-- `get_assets_modified_since(since_ledger, offset, limit) -> Vec<AssetChange>` —
-  assets registered, deactivated, reactivated or revalued at or after
-  `since_ledger`, oldest change first, each once with its `modified_ledger`
-  (issue #922). For incremental sync, poll again with the largest
-  `modified_ledger` seen (inclusive) and dedupe by id. `limit` is capped at
-  `MAX_MODIFIED_PAGE_SIZE` (30) to stay within the per-call footprint. Assets
-  not written since this shipped report their `created_at`.
-- `get_asset_last_modified(asset_id) -> u32` — ledger of the asset's last
-  change; `AssetNotFound` if there is no such asset.
 - `deactivate_asset(admin, asset_id)` — admin auth; sets `active=false`;
   removes the asset's valuation from `total_value_locked()`. No-op (no event)
   if the asset is already inactive.
@@ -83,26 +60,14 @@ and reports total value locked (TVL).
   restores the asset's valuation to `total_value_locked()`. No-op (no event)
   if the asset is already active. See [Deactivation is reversible](#deactivation-is-reversible).
 - `update_valuation(admin, asset_id, new_valuation)` — admin auth; updates
-  `AssetEntry.valuation`, adjusts TVL by the difference, and emits a
+  `AssetEntry.valuation`, adjusts TVL if the asset is `active`, and emits a
   `valuation` event (see Events below) so indexers observe the change without
-  polling. `InvalidValuation (#5)` if negative; `AssetNotFound (#4)`;
-  `AssetDeactivated (#11)` if the asset is deactivated, see
-  [Valuation updates while deactivated](#valuation-updates-while-deactivated-issue-847).
-  This does
+  polling. `InvalidValuation (#5)` if negative; `AssetNotFound (#4)`. This does
   **not** update the asset-token contract's `valuation`; the two are independent
   and must be updated separately (see `docs/valuation-convention.md`).
 - `total_value_locked() -> i128` — sum of `valuation` over active assets.
   O(1): maintained as a running total updated on register, deactivate and
   reactivate, never recomputed by iterating the registry.
-- `get_type_summary(asset_type) -> TypeSummary` — `asset_count` (all
-  registered), `active_count` and `total_valuation` (active only) for one
-  asset type, so TVL can be broken down by type in one read (issue #905).
-  Maintained like `total_value_locked`; the per-type totals sum to it. A type
-  registered before this view existed is computed from its assets on each
-  call until `backfill_type_summary` stores it.
-- `backfill_type_summary(admin, asset_type) -> TypeSummary` — admin auth;
-  computes and stores the summary for a type that predates it (one read per
-  asset of the type), after which writes keep it current. Emits `typesum`.
 - `asset_count() -> u64` — total registrations, active or not.
 - `active_count() -> u64` — registrations currently active.
 - `get_total_asset_count() -> u32` — same as `asset_count` but typed as `u32`;
@@ -195,25 +160,36 @@ that issuer/type and is noted in the storage section below.
 `deactivate_asset` is intentionally **exclusive**: as soon as an asset is
 deactivated, its `valuation` is subtracted from `TotalValuation` in the same
 call, and it is excluded from every subsequent `total_value_locked()` read.
-It is never re-added implicitly: only `reactivate_asset` makes it count again.
-This is the correct behavior for a headline TVL figure:
+It is never re-added implicitly — an asset must be re-registered (as a new
+id) to count again. This is the correct behavior for a headline TVL figure:
 a deactivated asset (e.g. delisted, fraudulent, or redeemed) should not
 inflate the number shown on the landing page. The web app's TVL display
 reads `total_value_locked()` directly, so it reflects this automatically.
 Covered by `test_deactivate_excludes_from_tvl` and `test_tvl_sums_only_active`
 in `contracts/registry/src/test.rs`.
 
-### Valuation updates while deactivated (issue #847)
+## Changing an asset's issuer (issue #915)
 
-`update_valuation` and `update_valuation_from_oracle` reject a deactivated asset
-with `AssetDeactivated (#11)`. The entry, TVL and event stream are unchanged.
+`transfer_issuer(admin, asset_id, new_issuer)` records a change of ownership
+or sponsorship of the underlying asset, for example a fund selling the SPV
+that holds a property to another sponsor, without deactivating and
+re-registering it.
 
-This keeps TVL consistent. `deactivate_asset` subtracts the stored valuation and
-`reactivate_asset` adds the stored valuation back, so the stored value must not
-change in between, and an update must never adjust a TVL that no longer includes
-the asset. To revalue a deactivated asset, reactivate it first and then update
-it; TVL includes the old valuation between the two calls. Covered by
-`contracts/registry/src/test_deactivated_valuation.rs`.
+- **Authority:** the registry admin, and `new_issuer` must also sign, as an
+  issuer does at `register_asset`. The current issuer cannot move an asset on
+  its own.
+- **What changes:** only `AssetEntry.issuer` and the per-issuer index. The id
+  is removed from the old issuer's list and inserted into the new issuer's
+  list in ascending id order, so `get_assets_by_issuer` and
+  `get_assets_by_issuer_page` stay sorted.
+- **What is kept:** the id, token contract, name, type, valuation,
+  `created_at` and active flag. TVL, the active count and anything keyed by
+  the id or the token contract (dividend distributions, for one) are
+  unaffected. Deactivated assets can be transferred too.
+- **Errors:** `Unauthorized (#3)`, `AssetNotFound (#4)`, and
+  `InvalidInput (#7)` when `new_issuer` is already the issuer.
+- **Event:** `("issuer", asset_id)` with data `(old_issuer, new_issuer)`, so
+  the full chain of issuers can be rebuilt from events.
 
 ## Errors
 
@@ -228,8 +204,6 @@ it; TVL includes the old valuation between the two calls. Covered by
 | 7    | InvalidInput       | empty name, or `asset_type` not in the canonical list |
 | 8    | NoPendingAdmin     | `accept_admin`/`cancel_admin_proposal` with no pending proposal |
 | 9    | DuplicateAsset     | token_contract already registered |
-| 10   | NoOracle           | `update_valuation_from_oracle` with no oracle configured |
-| 11   | AssetDeactivated   | valuation update on a deactivated asset |
 
 ## Events
 
@@ -254,33 +228,8 @@ Listing of the contract `DataKey` variants and their storage behaviour.
 | `Asset` | u64 | persistent | extended on read/write |
 | `ActiveCount` | - | instance | count of currently-active assets |
 | `IssuerIndex` | Address | persistent | ids registered by that issuer; extended on read/write |
-| `IssuerSummary` | Address | persistent | that issuer's asset count, active count and active valuation (#910); updated with TVL |
 | `TypeIndex` | String | persistent | ids of that exact `asset_type` string; extended on read/write |
 | `TotalValuation` | - | instance | running TVL total; O(1) read, updated on register/deactivate/reactivate |
-
-## Issuer summary (issue #910)
-
-`get_issuer_summary(issuer) -> IssuerSummary` answers "how much does this
-issuer have on the registry" in one read, for issuer dashboards and due
-diligence, instead of paging `get_assets_by_issuer_page` and summing:
-
-| Field | Meaning |
-|---|---|
-| `asset_count` | assets the issuer has registered, active or not |
-| `active_count` | of those, currently active |
-| `total_valuation` | sum of `valuation` over the active ones (USD cents) |
-
-It is a running total kept in the same writes that maintain
-`total_value_locked`: `register_asset`, `deactivate_asset`,
-`reactivate_asset`, `update_valuation` and `update_valuation_from_oracle`.
-So the issuers' `total_valuation` values always sum to `total_value_locked()`,
-their `active_count` values to `active_count()`, and the read costs the same
-however many assets an issuer has. An issuer with no assets gets all zeros.
-Each of those writes now also writes the issuer's summary entry (one more
-ledger entry per call). Public; no events.
-
-`is_initialized() -> bool` reports whether `initialize` has run (issue #912),
-like the same view on asset-token and compliance.
 
 ## Pagination helpers (issue #455)
 
@@ -307,7 +256,7 @@ without treating page reads as activity.
 
 | Parameter     | Semantics |
 |---------------|-----------|
-| `start_index` | First entry to return (0-based). Returns empty when ≥ total count, after a single counter read and no asset lookups (issue #839). |
+| `start_index` | First entry to return (0-based). Returns empty when ≥ total count. |
 | `page_size`   | Max entries to return. Capped at `MAX_PAGE_SIZE` (50). `0` also returns up to the cap. |
 
 Typical walk:

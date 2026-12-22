@@ -1,0 +1,17 @@
+{
+  "name": "stellar-rwa-compliance-event-relay",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Reference relay forwarding RWA contract events to an off-chain compliance reporting system",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test \"test/**/*.test.js\""
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^17.5.0"
+  }
+}

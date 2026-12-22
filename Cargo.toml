@@ -85,3 +85,18 @@ lto = false
 [profile.release-with-logs]
 inherits = "release"
 debug-assertions = true
+
+# fuzz (#914): host build for the fuzz harnesses in fuzz/, used by
+# `make fuzz` / scripts/fuzz.sh. It must unwind on panic: the harnesses
+# deliberately make contract calls that fail, and soroban-sdk's test
+# environment reports those failures by catching a panic. Under release's
+# `panic = "abort"` the first expected failure kills the process (Windows
+# exit 0xC0000409), so a harness that exercises error paths could never pass.
+# Debug assertions stay on so invariant checks written as debug_assert! run.
+[profile.fuzz]
+inherits = "release"
+panic = "unwind"
+debug-assertions = true
+opt-level = 3
+lto = false
+codegen-units = 16

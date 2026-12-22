@@ -30,3 +30,10 @@ structs/tuples:
   and `docs/dividend.md`.
 
 Run from any directory, e.g. `./examples/2-kyc-investor.sh`.
+
+## Forwarding events to a compliance system
+
+[`compliance-event-relay/`](compliance-event-relay/) is a reference Node.js relay
+that follows the contracts' events through Stellar RPC and forwards each one as
+JSON to a webhook (HMAC-signed) or stdout, resuming from a saved cursor
+(issue #913).
