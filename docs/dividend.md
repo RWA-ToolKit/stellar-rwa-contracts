@@ -1,5 +1,9 @@
 # Dividend Contract
 
+**Who should read this:** Integrators building distribution and claim flows,
+issuer operators funding or cancelling distributions, and auditors reviewing
+eligibility snapshots, payout accounting, and authorization rules.
+
 Distributes yield/dividends to asset-token holders in proportion to their
 holdings. An issuer funds a distribution with a payment token; each holder then
 claims their share, paid from escrow held by this contract.
@@ -18,6 +22,55 @@ distribution, or `None` to default the payout token to `asset_token`. The chosen
 token is stored as `Distribution.payment_token`, is the token escrowed at
 creation, and is the token transferred on every `claim`. Cross-token payouts are
 covered end to end by `test_cross_token_distribution_end_to_end`.
+
+## Known limitation: one payment token per distribution (issue #918)
+
+A distribution pays out in exactly one token. An issuer who wants to pay one
+dividend event partly in a stablecoin and partly in another asset (say 70% USDC
+and 30% EURC) creates **one distribution per payment token**. A single
+distribution holding a `payment_tokens: Vec<(Address, i128)>` was considered
+and deliberately not adopted:
+
+- **One token's failure would block the others.** Each claim would transfer
+  every token in turn, so a holder who cannot receive one of them (no
+  trustline, or a frozen or deauthorized SAC balance) could not claim the rest
+  either. With separate distributions, a failed claim in one token leaves the
+  holder's other claims unaffected.
+- **Claim cost grows with the number of tokens.** Every claim would make one
+  cross-contract transfer per token, on top of the per-claim cost described in
+  [Holder-snapshot scaling limits](#holder-snapshot-scaling-limits-issue-429).
+- **It changes the stored `Distribution` layout.** `total_amount`,
+  `distributed` and `payment_token` would all become per-token, along with
+  reclaim, cancel and the events. That is an incompatible storage and ABI
+  change for a case that separate records already cover.
+
+### Splitting one dividend across several tokens
+
+1. Create one distribution per payment token, passing the **same** `eligible`
+   snapshot and the same `deadline` to each. Each holder's share is computed
+   independently against the identical snapshot, so every holder receives the
+   same proportion of each token's amount.
+2. Rounding dust (see [Rounding & dust](#rounding--dust-issue-4)) is per
+   distribution, so a split leaves at most `N - 1` units of dust per token,
+   not per event.
+3. Holders claim each distribution separately; `claimable` reports their
+   share of each.
+
+**Atomicity.** A Soroban transaction carries a single contract invocation, so
+the distributions are created in separate transactions. If a later one fails
+(for example, insufficient balance of the second token), the earlier ones are
+already funded. Cancel them before any claim (see
+[Cancellation event](#cancellation-event-issue-588)) or retry the failed one.
+Check the admin's balance of every token before starting.
+
+**Reporting.** The distributions share an `asset_token`, so they appear
+together, with consecutive ids, in `get_distributions_for_asset`. Record which
+ids form one dividend event off-chain, or create them back to back so they share
+a creation ledger.
+
+Revisit this if issuers routinely split payouts across more than two tokens, or
+need the split to be all-or-nothing on chain. That would call for a wrapper
+contract that creates and funds the per-token distributions in one invocation.
 
 ## Proportional formula
 
@@ -300,16 +353,25 @@ the maximum size of a single ledger entry.  As of Soroban protocol 21+:
 * A create-distribution transaction argument may not exceed the host's
   per-transaction byte limit.
 
-A `(Address, i128)` tuple encodes to roughly **60–70 bytes** on-chain.
-This means:
+**Measured (issue #909, soroban-sdk 26.1.1).** The entry-size limit bundled
+with the SDK for Mainnet is **65,536 bytes**. An `(Address, i128)` entry for
+an account (`G…`) holder serialises to exactly **76 bytes**, so the written
+ledger entry is `80 + 76·N` bytes for a short storage key (`DataKey::Snapshot(id)`
+adds about 24 more). Measured written sizes:
 
-| Approx. holders | Approx. snapshot size |
-|-----------------|-----------------------|
-| 500             | ~33 KB                |
-| 750             | ~50 KB                |
-| ~900            | ~60 KB (near limit)   |
+| Holders (N) | Ledger entry written | Share of 65,536 |
+|------------:|---------------------:|----------------:|
+| 100         | 7,680 B              | 12%             |
+| 500         | 38,080 B             | 58%             |
+| 800         | 60,880 B             | 93%             |
+| 860         | 65,440 B             | 99.9%           |
+| 870         | 66,200 B             | **over**        |
 
-**Consequence:** If the admin supplies more than roughly 900 holders, the
+So a single distribution tops out at about **860 account holders** (contract
+`C…` holders encode 4 bytes smaller, about 900). The per-transaction write
+limit (132,096 bytes) and the transaction-size limit are not reached first.
+
+**Consequence:** If the admin supplies more than about 860 holders, the
 `create_distribution` call will fail with a host resource or ledger-entry size
 error before any funds move.  There is no explicit error code for this; the
 failure occurs inside the host before contract code runs.
@@ -331,16 +393,19 @@ This means:
   where the holder appears in it.
 * CPU instructions and read-bytes ledger cost grow **O(N)** with the number of
   eligible holders — the last claimer pays the same cost as the first.
-* At large `N` (hundreds of holders), individual claim transactions may
-  approach or exceed the Soroban per-transaction instruction limit, making
-  some or all claims unexecutable on-chain even though the distribution was
-  created successfully.
+* The cost is far below the per-transaction limits at any `N` that can be
+  created. Measured (issue #909) with a contract that stores the same
+  `Vec<(Address, i128)>` and scans it for the **last** holder, natively:
+  860 holders took 1.81 M CPU instructions and 174 KB of memory (limits:
+  600 M and 40 MiB), and the claim reads one entry of about 65 KB (limit:
+  200,000 bytes). Wasm execution costs several times the native CPU figure,
+  which still leaves two orders of magnitude of headroom.
 
-**Consequence:** Distributions with very large snapshots may be impossible to
-claim from, silently stranding funds in escrow.
+**Consequence:** claims are not the binding limit; snapshot size at creation
+is. A distribution that could be created can be claimed from.
 
-**Recommendation:** Keep the same ~750-holder per-distribution limit to
-ensure all claims remain within the instruction budget.  A future version of
+**Recommendation:** Keep each distribution to about 750 holders, leaving
+headroom below the ~860 creation limit.  A future version of
 this contract may replace the linear scan with a `Map`-keyed snapshot to
 reduce per-claim cost to O(1).
 
@@ -348,12 +413,48 @@ reduce per-claim cost to O(1).
 
 | Limit              | Root cause                          | Practical cap    |
 |--------------------|-------------------------------------|------------------|
-| Creation size      | Single ledger entry / tx arg size   | ≈ 750–900 holders |
-| Per-claim CPU cost | Full snapshot deserialise + O(N) scan | ≈ 750 holders  |
+| Creation size      | Single 65,536-byte ledger entry     | ≈ 860 account holders (measured) |
+| Per-claim CPU cost | Full snapshot deserialise + O(N) scan | not binding below the creation limit |
 
 Both limits are **silent**: the contract emits no custom error; the failure
 comes from the Soroban host.  Admins must account for these bounds when
 constructing the `eligible` list.
+
+### Partial and streaming claims (issue #909)
+
+Issue #909 asked whether holders should be able to claim in installments, or
+the admin's reclaim be streamed, as holder sets grow. Evaluated against the
+measurements above, neither addresses a limit the contract can actually hit:
+
+- **`reclaim_unclaimed` does not grow with the holder set.** It reads the
+  distribution record, makes one token transfer of the whole remainder, and
+  deletes the `Snapshot` and `Supply` entries. Deleting an entry writes no
+  bytes, so its cost is the same for 10 holders or 860.
+- **A claim is already per holder.** Each holder claims their own share in
+  their own transaction, so no transaction pays for more than one holder's
+  transfer. Splitting one holder's claim into installments would repeat the
+  dominant cost, reading and scanning the snapshot, once per installment, and
+  would need a per-holder "claimed so far" amount instead of the current
+  `Claimed` flag, making claims more expensive, not less.
+- **The real ceiling is creation**, at about 860 holders per distribution,
+  because the snapshot is one ledger entry.
+
+**Decision:** no partial-claim mechanism. Holder sets above about 750 are
+served today by splitting the holders into several distributions with
+disjoint `eligible` lists, each funded with its share of the payout
+(`total_amount` in proportion to that group's share of the summed balances).
+
+**If one distribution must exceed ~860 holders,** the change worth making is
+to the snapshot layout, not to claims: store one entry per holder
+(`Snapshot(id, holder) -> i128`), written in pages by an admin
+`add_to_snapshot` call before the distribution opens. That removes the size
+ceiling and makes each claim read one small entry instead of the whole list,
+at the price of one ledger entry (and its rent) per holder and a multi-step
+creation flow that must not open for claims until complete. It is a storage
+layout change to a contract whose source does not currently compile on
+`main` (`contracts/dividend/src/lib.rs` was truncated by 25d37c9), so it is
+left as a design note until that is fixed and a holder set this large is a
+real requirement.
 
 ## Record dates: distributions from a snapshot (#728)
 

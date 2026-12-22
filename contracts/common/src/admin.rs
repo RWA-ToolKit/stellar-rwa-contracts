@@ -43,7 +43,8 @@ pub enum AcceptOutcome {
 /// with the ledger sequence at which the proposal was made.
 pub fn propose<K>(env: &Env, pending_key: &K, new_admin: &Address)
 where
-    K: IntoVal<Env, Val>,
+    K: IntoVal<Env, Val> + Clone,
+    Val: TryFromVal<Env, K>,
 {
     env.storage().instance().set(pending_key, new_admin);
     env.storage()
@@ -58,6 +59,7 @@ where
 fn proposal_ledger_key<K>(pending_key: &K) -> (K, u32)
 where
     K: IntoVal<Env, Val> + Clone,
+    Val: TryFromVal<Env, K>,
 {
     (pending_key.clone(), 0)
 }
@@ -69,6 +71,7 @@ where
 pub fn cancel<K>(env: &Env, pending_key: &K) -> bool
 where
     K: IntoVal<Env, Val> + Clone,
+    Val: TryFromVal<Env, K>,
 {
     if !env.storage().instance().has(pending_key) {
         return false;
@@ -91,14 +94,10 @@ where
 /// empty, [`AcceptOutcome::Expired`] when the proposal is older than
 /// [`ADMIN_PROPOSAL_TTL_LEDGERS`], and [`AcceptOutcome::Mismatch`] when
 /// `new_admin` does not match the pending proposal.
-pub fn accept<K>(
-    env: &Env,
-    admin_key: &K,
-    pending_key: &K,
-    new_admin: &Address,
-) -> AcceptOutcome
+pub fn accept<K>(env: &Env, admin_key: &K, pending_key: &K, new_admin: &Address) -> AcceptOutcome
 where
     K: IntoVal<Env, Val> + Clone,
+    Val: TryFromVal<Env, K>,
     Address: TryFromVal<Env, Val>,
 {
     new_admin.require_auth();
@@ -132,7 +131,8 @@ where
 /// Return the currently pending admin, or `None`.
 pub fn get_pending<K>(env: &Env, pending_key: &K) -> Option<Address>
 where
-    K: IntoVal<Env, Val>,
+    K: IntoVal<Env, Val> + Clone,
+    Val: TryFromVal<Env, K>,
     Address: TryFromVal<Env, Val>,
 {
     env.storage().instance().get(pending_key)
@@ -142,6 +142,7 @@ where
 pub fn get_pending_ledger<K>(env: &Env, pending_key: &K) -> Option<u32>
 where
     K: IntoVal<Env, Val> + Clone,
+    Val: TryFromVal<Env, K>,
 {
     env.storage()
         .instance()

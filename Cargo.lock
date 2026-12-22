@@ -373,6 +373,7 @@ dependencies = [
 name = "compliance"
 version = "0.1.0"
 dependencies = [
+ "rwa-common",
  "soroban-sdk",
 ]
 
@@ -1438,8 +1439,10 @@ name = "rwa-fuzz"
 version = "0.1.0"
 dependencies = [
  "arbitrary",
+ "asset-token",
  "compliance",
  "libfuzzer-sys",
+ "rwa-common",
  "soroban-sdk",
 ]
 

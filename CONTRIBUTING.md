@@ -224,6 +224,45 @@ This funds the identity, builds, deploys and initializes all four contracts,
 approves the issuer on compliance, deploys a sample asset, and registers it.
 Copy the printed contract ids into [DEPLOYMENTS.md](DEPLOYMENTS.md).
 
+## soroban-sdk upgrade policy
+
+`Cargo.toml` declares `soroban-sdk = "26"`, so Cargo may resolve any `26.x.y`;
+`Cargo.lock` holds the exact version every build and CI run uses. The SDK
+embeds the Soroban host, so an upgrade changes what the contracts are tested
+against even when no contract code changes. The rules:
+
+- **Upgrades are PRs, never side effects.** Don't run a bare `cargo update`
+  in an unrelated PR; if `Cargo.lock` moves the SDK or any `soroban-*` crate,
+  revert that part or split it into its own PR.
+- **Minor and patch releases** arrive through the weekly grouped Dependabot PR
+  (`.github/dependabot.yml`). Merge it only after the whole CI suite passes
+  against the new lockfile (tests, Wasm build, interface specs, audit), and
+  `cargo build -p rwa-fuzz` succeeds locally, since CI does not build the fuzz
+  crate. Compare the Wasm sizes in the build job summary with `main`, and read
+  the SDK release notes for host or XDR changes even when CI is green.
+- **Major releases** are manual (Dependabot ignores them). Change the version in
+  `Cargo.toml` and `fuzz/Cargo.toml` in a dedicated PR. Besides full CI, run
+  each fuzz target for a while (see [Fuzzing](#fuzzing)), regenerate the
+  interface specs, and bump each contract's `VERSION` if its ABI or behaviour
+  changes.
+- **Early warning:** the scheduled `SDK compatibility (next)` workflow
+  (`.github/workflows/sdk-next.yml`) builds and tests against the newest 26.x,
+  the next stable major and the newest pre-release every Monday, so breakage is
+  known before an upgrade is needed.
+- **Record it.** Every SDK bump gets a `CHANGELOG.md` entry naming the old and
+  new versions. Re-check the pins that depend on the host in the same PR: the
+  `ed25519-dalek = "=2.2"` pin, the `RUSTSEC-2024-0344` advisory ignore and the
+  `arbitrary` ignore in `dependabot.yml`.
+
+### The ed25519-dalek pin
+
+`ed25519-dalek` is pinned to `=2.2` because the host in soroban-sdk 26 fails
+to compile with ed25519-dalek 3.0 (Dependabot's bump in #790). The
+`ed25519-dalek-next` job in `sdk-next.yml` builds and tests the workspace
+against the newest ed25519-dalek release every Monday. When that job passes,
+open a PR that lifts the pin, the Dependabot ignore and, if no longer reached,
+the advisory ignore together.
+
 ## Changelog convention
 
 Every change that touches contract source (`contracts/**`) must come with a

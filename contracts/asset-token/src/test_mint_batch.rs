@@ -4,7 +4,7 @@
 //! batch fails a compliance check, the entire call aborts and no partial
 //! state (total_supply or balances) is persisted.
 
-use crate::{AssetToken, AssetTokenClient};
+use crate::{AssetToken, AssetTokenClient, MAX_BATCH_SIZE};
 use compliance::{ComplianceContract, ComplianceContractClient};
 use soroban_sdk::{testutils::Address as _, Address, Env, Vec};
 
@@ -123,4 +123,30 @@ fn test_mint_batch_happy_path_mints_all_entries() {
 
     // Total supply increased by the sum of all amounts.
     assert_eq!(token_client.total_supply(), supply_before + 600);
+}
+
+#[test]
+fn test_mint_batch_rejects_oversized_batch() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (token_client, _compliance_client, admin) = setup(&env);
+
+    let recipient = Address::generate(&env);
+    let mut recipients: Vec<Address> = Vec::new(&env);
+    let mut amounts: Vec<i128> = Vec::new(&env);
+
+    for _ in 0..=MAX_BATCH_SIZE {
+        recipients.push_back(recipient.clone());
+        amounts.push_back(1i128);
+    }
+
+    let supply_before = token_client.total_supply();
+    let result = token_client.try_mint_batch(&admin, &recipients, &amounts);
+    assert!(result.is_err(), "mint_batch should reject batches larger than MAX_BATCH_SIZE");
+    assert_eq!(
+        token_client.total_supply(),
+        supply_before,
+        "total_supply must be unchanged after rejected oversized batch"
+    );
 }

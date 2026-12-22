@@ -29,6 +29,51 @@ Reads include entries read from memory (the instance) as well as disk, as
 `InvocationResources` reports them. A footprint counts each entry once,
 however many times a call reads it.
 
+## Estimating a planned batch (#919)
+
+Before a large onboarding event, check that each batch call fits in one
+transaction with `scripts/estimate_batch_cost.sh`. It runs the call once in a
+local test environment (nothing is sent anywhere) and prints every metered
+resource against the Mainnet per-transaction limits bundled with soroban-sdk,
+plus an estimated fee. It exits `0` if the batch fits and `1` if it does not.
+
+```text
+scripts/estimate_batch_cost.sh allowlist 50          # one size
+scripts/estimate_batch_cost.sh transfer --max        # largest size that fits
+scripts/estimate_batch_cost.sh --native mint --max   # faster, no Wasm build
+```
+
+The operations are `allowlist` (`compliance::add_to_allowlist_batch`), `mint`
+(`asset-token::mint_batch`) and `transfer` (`asset-token::transfer_batch`),
+each to new, compliance-approved addresses. By default the script builds the
+release Wasm and meters it, which counts VM instantiation and Wasm execution;
+`--native` runs the contracts as Rust, giving the same ledger-entry counts but
+lower CPU and memory. The script wraps
+`contracts/asset-token/examples/batch_cost.rs`.
+
+Largest batch that fits one transaction, measured 2026-12-21 on soroban-sdk
+26.1.1 with `--max`:
+
+| Call | Wasm (default) | Native | Binding limit |
+|---|---:|---:|---|
+| `add_to_allowlist_batch` | 23 | 23 | 100 footprint entries / 50 writes |
+| `mint_batch` | 10 | 22 | memory under Wasm; footprint natively |
+| `transfer_batch` | 15 | 22 | memory under Wasm; footprint natively |
+
+Each allowlist entry writes about two ledger entries (its record and its page
+index), so
+writes run out at the same size as the footprint. For `mint_batch` and
+`transfer_batch`, every recipient's compliance check is a cross-contract call
+into the compliance contract, and under Wasm metering those calls' memory
+reaches the 40 MiB limit before the footprint does. This supersedes the "about
+25 recipients" guidance above for anything but the native figures.
+
+These are estimates. The host does not model transaction-size costs, and the
+limits and fee rates are those shipped with the SDK, not the live network
+configuration. Before submitting, simulate the real call
+(`stellar contract invoke ... --send=no`) and leave headroom below the reported
+maximum.
+
 ## Before and after (#718, #719)
 
 | Call | Before | After | Change |

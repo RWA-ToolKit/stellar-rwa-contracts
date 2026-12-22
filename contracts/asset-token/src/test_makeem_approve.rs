@@ -75,6 +75,18 @@ fn positive_amount_with_past_expiration_rejected() {
 }
 
 #[test]
+fn test_approve_past_expiration_ledger() {
+    let s = setup();
+    s.env.ledger().with_mut(|l| l.sequence_number = 50);
+    let spender = Address::generate(&s.env);
+
+    // An expiration at the current ledger is already invalid for a positive
+    // allowance; the boundary is exclusive just like an expired allowance.
+    assert!(s.token.try_approve(&s.admin, &spender, &1, &50).is_err());
+    assert_eq!(s.token.allowance(&s.admin, &spender), 0);
+}
+
+#[test]
 fn negative_amount_rejected() {
     let s = setup();
     let spender = Address::generate(&s.env);

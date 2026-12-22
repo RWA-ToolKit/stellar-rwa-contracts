@@ -315,6 +315,25 @@ fn test_approve_negative_amount_rejected() {
 }
 
 #[test]
+fn test_approve_rejects_current_or_past_expiration_ledger() {
+    let s = setup(1_000);
+    s.env.ledger().set_sequence_number(100);
+    let bob = Address::generate(&s.env);
+    approve(&s.env, &s.compliance, &s.admin, &bob);
+    let current = s.env.ledger().sequence();
+
+    assert_eq!(
+        s.token.try_approve(&s.admin, &bob, &1, &current),
+        Err(Ok(Error::InvalidInput.into()))
+    );
+    assert_eq!(
+        s.token.try_approve(&s.admin, &bob, &1, &current.saturating_sub(1)),
+        Err(Ok(Error::InvalidInput.into()))
+    );
+    assert_eq!(s.token.allowance(&s.admin, &bob), 0);
+}
+
+#[test]
 fn test_transfer_from_negative_amount_rejected() {
     let s = setup(1_000);
     let bob = Address::generate(&s.env);
@@ -498,6 +517,21 @@ fn test_unauthorized_mint_rejected() {
     let bob = Address::generate(&s.env);
     approve(&s.env, &s.compliance, &s.admin, &bob);
     s.token.mint(&impostor, &bob, &100);
+}
+
+/// An empty mint batch is a successful no-op: it must not change supply or
+/// the administrator's balance.
+#[test]
+fn test_mint_batch_empty_vec() {
+    let s = setup(1_000);
+    let supply_before = s.token.total_supply();
+    let admin_balance_before = s.token.balance(&s.admin);
+    let recipients: Vec<(Address, i128)> = Vec::new(&s.env);
+
+    s.token.mint_batch(&s.admin, &recipients);
+
+    assert_eq!(s.token.total_supply(), supply_before);
+    assert_eq!(s.token.balance(&s.admin), admin_balance_before);
 }
 
 #[test]
