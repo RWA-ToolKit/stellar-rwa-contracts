@@ -65,3 +65,24 @@ version. The current source `VERSION` constants are: asset-token `1`, compliance
 ## Safe Harbor
 
 We consider good-faith security research that follows this policy to be authorized and will not pursue legal action.
+
+## Operational Runbook: Rotating Asset-Token and Compliance Admins
+
+The asset-token contract's `admin` and the linked compliance contract's admin
+are stored independently and are not cross-checked on-chain. Rotating one does
+not rotate the other, so a stale compliance admin remains a live authority even
+after the asset-token admin is rotated.
+
+Use the asset-token contract's admin-drift view function to compare the two
+admin addresses and detect divergence before and after any rotation. When no
+compliance contract is linked, the view reports that case without panicking.
+
+When rotating authority (for example after an incident or operator change):
+
+1. Query the admin-drift view on the asset-token contract and record the
+   current asset-token admin and compliance admin.
+2. Rotate the asset-token admin and the compliance admin together, in the same
+   change window, so no stale authority remains.
+3. Re-query the admin-drift view and confirm it reports no drift.
+4. Monitor the admin-drift view off-chain and alert on any drift between the
+   two admin addresses.
