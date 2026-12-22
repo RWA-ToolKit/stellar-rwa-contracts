@@ -64,6 +64,24 @@ pub struct AllowlistEntry {
     pub expires_at: u32,
 }
 
+/// Compliance-program health snapshot returned by
+/// [`ComplianceContract::get_compliance_summary`] (issue #917).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComplianceSummary {
+    /// Addresses on the allowlist, suspended ones included; the same figure
+    /// as [`ComplianceContract::get_allowlist_count`].
+    pub allowlist_count: u32,
+    /// Allowlisted addresses that are not suspended
+    /// (`allowlist_count - suspended_count`). Records past `expires_at` stay
+    /// counted until [`ComplianceContract::prune_expired`] removes them.
+    pub allowed_count: u32,
+    /// Addresses currently `Suspended`.
+    pub suspended_count: u32,
+    /// Jurisdictions currently blocked.
+    pub blocked_jurisdiction_count: u32,
+}
+
 /// A single KYC record for an address.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +127,9 @@ enum DataKey {
     /// sync by `append_to_allowlist` / `remove_from_allowlist` so
     /// `get_allowlist_count` never has to walk any pages.
     AllowlistCount,
+    /// Number of records currently `Suspended` (issue #917), kept in step by
+    /// `suspend`, `reinstate`, re-approval, `remove` and `prune_expired`.
+    SuspendedCount,
     Record(Address),
     Blocked(String),
     /// Ordered list of every jurisdiction currently blocked, kept in sync
@@ -128,6 +149,10 @@ enum DataKey {
     /// Maximum holding, in basis points of total supply, permitted for one
     /// jurisdiction (issue #737). Absent means uncapped.
     JurisdictionCap(String),
+    /// Minimum holding period, in ledgers, for every holder whose KYC record
+    /// is in this jurisdiction (issue #907). A holder's own
+    /// `MinHoldingPeriod` overrides it. Absent means none.
+    JurisdictionHoldingPeriod(String),
 }
 
 /// Max addresses per allowlist page (issue #177). Bounds the size of any single
@@ -145,6 +170,12 @@ pub const MAX_ALLOWLIST_PAGE_SIZE: u32 = 200;
 /// Soroban's per-transaction resource limits, so `get_allowlist` refuses to
 /// execute and callers must use `get_allowlist_page` instead.
 pub const MAX_ALLOWLIST_RETURN: u32 = 1_000;
+
+/// Maximum number of addresses `bulk_status_of` accepts in one call
+/// (issue #911). Each distinct address reads one persistent record, and a
+/// transaction's footprint is capped at 100 ledger entries; 50 leaves room
+/// for the contract's own entries and for a caller that is itself a contract.
+pub const MAX_BULK_STATUS: u32 = 50;
 
 /// Typed contract errors. Signalled via `panic_with_error!`, which produces a
 /// deterministic contract error (not an unhandled host panic).
@@ -182,9 +213,13 @@ pub enum Error {
     InvalidHoldingPeriod = 9,
     /// `set_jurisdiction_cap` called with a value above 10_000 bps.
     InvalidCap = 10,
+    /// `bulk_status_of` was given more than [`MAX_BULK_STATUS`] addresses
+    /// (issue #911).
+    BatchTooLarge = 12,
 }
 
 const DAY_IN_LEDGERS: u32 = 17_280; // ~5s ledgers
+// See docs/storage-ttl-strategy.md for the policy and full extend_ttl inventory.
 const INSTANCE_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
 const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 
@@ -199,11 +234,40 @@ const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 /// contracts; see `docs/admin-handover.md`.
 pub const ADMIN_PROPOSAL_TTL_LEDGERS: u32 = 7 * DAY_IN_LEDGERS;
 #[cfg(test)]
+mod test_rdj_readd_suspended;
+#[cfg(test)]
 mod test_jhaydeeee_record_acquisition;
+#[cfg(test)]
+mod test_jurisdiction_holding_period;
+
+/// Holding period for a (normalized) jurisdiction, extending its TTL on read.
+fn jurisdiction_holding_period(env: &Env, jurisdiction: &String) -> Option<u64> {
+    let key = DataKey::JurisdictionHoldingPeriod(jurisdiction.clone());
+    let value: Option<u64> = env.storage().persistent().get(&key);
+    if value.is_some() {
+        env.storage().persistent().extend_ttl(
+            &key,
+            INSTANCE_LIFETIME_THRESHOLD,
+            INSTANCE_BUMP_AMOUNT,
+        );
+    }
+    value
+}
+
+/// The holder's own period if set, else their jurisdiction's (issue #907).
+fn effective_holding_period(env: &Env, holder: &Address, jurisdiction: &String) -> Option<u64> {
+    env.storage()
+        .persistent()
+        .get::<DataKey, u64>(&DataKey::MinHoldingPeriod(holder.clone()))
+        .or_else(|| jurisdiction_holding_period(env, jurisdiction))
+}
+
+#[cfg(test)]
+mod test_valreb_suspend_batch;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[contract]
 pub struct ComplianceContract;
@@ -228,6 +292,24 @@ impl ComplianceContract {
     /// None.
     pub fn version(_env: Env) -> u32 {
         VERSION
+    }
+
+    /// Whether `initialize` has been called (issue #912).
+    ///
+    /// Lets deployment tooling check state directly instead of attempting a
+    /// privileged call and catching [`Error::NotInitialized`]. Reads only the
+    /// instance entry; does not extend any TTL.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn is_initialized(env: Env) -> bool {
+        env.storage().instance().has(&DataKey::Admin)
     }
 
     /// Initialize the contract and set the first admin. Callable exactly once.
@@ -324,6 +406,9 @@ impl ComplianceContract {
         // re-approval or reinstatement already has a page slot.
         if prev.is_none() {
             append_to_allowlist(&env, &address);
+        }
+        if matches!(prev, Some(ref r) if r.status == ComplianceStatus::Suspended) {
+            adjust_suspended_count(&env, -1);
         }
         bump_instance(&env);
 
@@ -427,6 +512,9 @@ impl ComplianceContract {
             if prev.is_none() {
                 append_to_allowlist(&env, &address);
             }
+            if matches!(prev, Some(ref r) if r.status == ComplianceStatus::Suspended) {
+                adjust_suspended_count(&env, -1);
+            }
 
             let (prev_jurisdiction, prev_expires_at, was_suspended) = match prev {
                 Some(ref r) => (
@@ -478,6 +566,9 @@ impl ComplianceContract {
     pub fn suspend(env: Env, admin: Address, address: Address) {
         require_admin(&env, &admin);
         let mut record = load_record(&env, &address);
+        if record.status != ComplianceStatus::Suspended {
+            adjust_suspended_count(&env, 1);
+        }
         record.status = ComplianceStatus::Suspended;
         env.storage()
             .persistent()
@@ -520,12 +611,85 @@ impl ComplianceContract {
             panic_with_error(&env, Error::NotSuspended);
         }
         record.status = ComplianceStatus::Approved;
+        adjust_suspended_count(&env, -1);
         env.storage()
             .persistent()
             .set(&DataKey::Record(address.clone()), &record);
+        // Keep the original holding-period clock alive across a suspension.
+        // Reinstatement must not accidentally turn a holder with an existing
+        // acquisition record into a fail-open holder merely because that
+        // persistent entry's TTL elapsed while the address was suspended.
+        let acquisition_key = DataKey::FirstAcquiredLedger(address.clone());
+        if env.storage().persistent().has(&acquisition_key) {
+            env.storage().persistent().extend_ttl(
+                &acquisition_key,
+                INSTANCE_LIFETIME_THRESHOLD,
+                INSTANCE_BUMP_AMOUNT,
+            );
+        }
+        let holding_period_key = DataKey::MinHoldingPeriod(address.clone());
+        if env.storage().persistent().has(&holding_period_key) {
+            env.storage().persistent().extend_ttl(
+                &holding_period_key,
+                INSTANCE_LIFETIME_THRESHOLD,
+                INSTANCE_BUMP_AMOUNT,
+            );
+        }
         bump_instance(&env);
         env.events()
             .publish((symbol_short!("reinstat"), address), ());
+    }
+
+    /// Suspend many addresses in one admin call (issue #902). Mirrors
+    /// [`Self::add_to_allowlist_batch`]: one auth check, then the single
+    /// [`Self::suspend`] logic per address. All-or-nothing: any address
+    /// without a KYC record aborts the whole batch.
+    ///
+    /// # Errors
+    /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
+    /// - [`Error::RecordNotFound`] — an address has no KYC record.
+    ///
+    /// # Events
+    /// One `("suspend", address)` event per address.
+    pub fn suspend_batch(env: Env, admin: Address, addresses: Vec<Address>) {
+        require_admin(&env, &admin);
+        for address in addresses.iter() {
+            let mut record = load_record(&env, &address);
+            record.status = ComplianceStatus::Suspended;
+            env.storage()
+                .persistent()
+                .set(&DataKey::Record(address.clone()), &record);
+            env.events()
+                .publish((symbol_short!("suspend"), address), ());
+        }
+        bump_instance(&env);
+    }
+
+    /// Reinstate many suspended addresses in one admin call (issue #902).
+    /// All-or-nothing, like [`Self::suspend_batch`].
+    ///
+    /// # Errors
+    /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
+    /// - [`Error::RecordNotFound`] — an address has no KYC record.
+    /// - [`Error::NotSuspended`] — an address is not `Suspended`.
+    ///
+    /// # Events
+    /// One `("reinstat", address)` event per address.
+    pub fn reinstate_batch(env: Env, admin: Address, addresses: Vec<Address>) {
+        require_admin(&env, &admin);
+        for address in addresses.iter() {
+            let mut record = load_record(&env, &address);
+            if record.status != ComplianceStatus::Suspended {
+                panic_with_error(&env, Error::NotSuspended);
+            }
+            record.status = ComplianceStatus::Approved;
+            env.storage()
+                .persistent()
+                .set(&DataKey::Record(address.clone()), &record);
+            env.events()
+                .publish((symbol_short!("reinstat"), address), ());
+        }
+        bump_instance(&env);
     }
 
     /// Remove an address entirely from the allowlist.
@@ -550,16 +714,25 @@ impl ComplianceContract {
     /// Emits topic `("removed", address)` with data `()`.
     pub fn remove(env: Env, admin: Address, address: Address) {
         require_admin(&env, &admin);
-        if !env
+        let Some(record) = env
             .storage()
             .persistent()
-            .has(&DataKey::Record(address.clone()))
-        {
+            .get::<_, KycRecord>(&DataKey::Record(address.clone()))
+        else {
             panic_with_error(&env, Error::RecordNotFound);
+        };
+        if record.status == ComplianceStatus::Suspended {
+            adjust_suspended_count(&env, -1);
         }
         env.storage()
             .persistent()
             .remove(&DataKey::Record(address.clone()));
+        // Removing a holder starts a new compliance relationship if they are
+        // later approved again. Do not let the old holding-period clock carry
+        // over to that new relationship.
+        env.storage()
+            .persistent()
+            .remove(&DataKey::FirstAcquiredLedger(address.clone()));
         remove_from_allowlist(&env, &address);
         bump_instance(&env);
         env.events()
@@ -619,7 +792,7 @@ impl ComplianceContract {
         if env
             .storage()
             .persistent()
-            .get(&DataKey::Blocked(record.jurisdiction))
+            .get(&DataKey::Blocked(record.jurisdiction.clone()))
             .unwrap_or(false)
         {
             return false;
@@ -633,11 +806,9 @@ impl ComplianceContract {
         // for the burn address. If no `FirstAcquiredLedger` entry exists we
         // fail-open (treat the period as satisfied) so existing holders whose
         // acquisition was never recorded are not inadvertently locked out.
-        if let Some(min_ledgers) = env
-            .storage()
-            .persistent()
-            .get::<DataKey, u64>(&DataKey::MinHoldingPeriod(address.clone()))
-        {
+        // The period is the holder's own override if set, else the one
+        // configured for the holder's jurisdiction (issue #907).
+        if let Some(min_ledgers) = effective_holding_period(&env, &address, &record.jurisdiction) {
             if min_ledgers > 0 {
                 if let Some(first_acquired) = env
                     .storage()
@@ -707,6 +878,40 @@ impl ComplianceContract {
     /// None.
     pub fn status_of(env: Env, address: Address) -> Option<ComplianceStatus> {
         Self::get_record(env, address).map(|r| r.status)
+    }
+
+    /// [`Self::status_of`] for many addresses in one call (issue #911), e.g.
+    /// to screen a holder list before a distribution.
+    ///
+    /// Returns one entry per input address, in input order, with the same
+    /// meaning as `status_of`: `None` for an address never seen. Duplicates
+    /// are allowed and answered each time. Like `status_of`, this reports the
+    /// stored status only; it does not apply expiry, jurisdiction blocks or
+    /// holding periods. Use `is_allowed` for the transfer decision.
+    ///
+    /// # Parameters
+    /// - `addresses`: Up to [`MAX_BULK_STATUS`] (50) addresses. An empty list
+    ///   returns an empty list.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// - [`Error::BatchTooLarge`] — more than `MAX_BULK_STATUS` addresses.
+    ///
+    /// # Events
+    /// None.
+    pub fn bulk_status_of(env: Env, addresses: Vec<Address>) -> Vec<Option<ComplianceStatus>> {
+        if addresses.len() > MAX_BULK_STATUS {
+            panic_with_error(&env, Error::BatchTooLarge);
+        }
+        let mut out = Vec::new(&env);
+        for address in addresses.iter() {
+            let record: Option<KycRecord> =
+                env.storage().persistent().get(&DataKey::Record(address));
+            out.push_back(record.map(|r| r.status));
+        }
+        out
     }
 
     /// Return every address currently on the allowlist.
@@ -1132,6 +1337,40 @@ impl ComplianceContract {
         blocked_list(&env)
     }
 
+    /// Compliance-program health snapshot in one call (issue #917): allowlist
+    /// size, how many of those are suspended or not, and how many
+    /// jurisdictions are blocked.
+    ///
+    /// Every figure is a stored counter or list length, so the cost does not
+    /// grow with the allowlist.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn get_compliance_summary(env: Env) -> ComplianceSummary {
+        let allowlist_count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::AllowlistCount)
+            .unwrap_or(0);
+        let suspended_count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::SuspendedCount)
+            .unwrap_or(0);
+        ComplianceSummary {
+            allowlist_count,
+            allowed_count: allowlist_count.saturating_sub(suspended_count),
+            suspended_count,
+            blocked_jurisdiction_count: blocked_list(&env).len(),
+        }
+    }
+
     /// Prune expired records from the allowlist. Admin only (issue #21).
     ///
     /// Removes expired entries from persistent storage and the allowlist page
@@ -1207,6 +1446,9 @@ impl ComplianceContract {
                                 .remove(&DataKey::AllowlistPageOf(addr.clone()));
                             env.events()
                                 .publish((symbol_short!("expired"), addr.clone()), r.expires_at);
+                            if r.status == ComplianceStatus::Suspended {
+                                adjust_suspended_count(&env, -1);
+                            }
                             false
                         } else {
                             true
@@ -1221,6 +1463,18 @@ impl ComplianceContract {
                 }
             }
             if changed {
+                // Every dropped entry was counted in `AllowlistCount` when it
+                // was appended; without this the count kept including pruned
+                // addresses (issue #917).
+                let dropped = page.len() - next.len();
+                let count: u32 = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::AllowlistCount)
+                    .unwrap_or(0u32);
+                env.storage()
+                    .instance()
+                    .set(&DataKey::AllowlistCount, &count.saturating_sub(dropped));
                 env.storage()
                     .persistent()
                     .set(&DataKey::AllowlistPage(page_idx), &next);
@@ -1621,6 +1875,91 @@ impl ComplianceContract {
         }
         value
     }
+
+    /// Set (or clear) the minimum holding period for a jurisdiction
+    /// (issue #907). Admin only.
+    ///
+    /// Applies to every holder whose KYC record is in `jurisdiction` and who
+    /// has no per-holder period of their own: a value set with
+    /// [`Self::set_min_holding_period`] always takes precedence, whether it
+    /// is shorter or longer.  This lets, for example, Reg D and Reg S holders
+    /// carry different lock-ups without configuring every holder.
+    /// `min_ledgers = 0` removes the jurisdiction's requirement.  The clock is
+    /// the same `record_acquisition` ledger used by the per-holder period.
+    ///
+    /// # Parameters
+    /// - `admin`: Current admin address.  Must authorize the call.
+    /// - `jurisdiction`: ISO-3166-1 alpha-2 code; normalized like
+    ///   [`Self::block_jurisdiction`] (case-insensitive).
+    /// - `min_ledgers`: Minimum ledgers after first acquisition; `0` clears.
+    ///
+    /// # Authority
+    /// `admin` must be the stored admin and must sign the transaction.
+    ///
+    /// # Errors
+    /// - [`Error::NotInitialized`] — contract not yet initialized.
+    /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
+    /// - [`Error::InvalidJurisdiction`] — `jurisdiction` is not two letters.
+    ///
+    /// # Events
+    /// Emits topic `("jurhld", jurisdiction)` with data `min_ledgers`, also
+    /// when clearing.
+    pub fn set_jurisdiction_holding_period(
+        env: Env,
+        admin: Address,
+        jurisdiction: String,
+        min_ledgers: u64,
+    ) {
+        require_admin(&env, &admin);
+        let jurisdiction = normalize_jurisdiction(&env, &jurisdiction);
+        let key = DataKey::JurisdictionHoldingPeriod(jurisdiction.clone());
+        if min_ledgers == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            env.storage().persistent().set(&key, &min_ledgers);
+            env.storage().persistent().extend_ttl(
+                &key,
+                INSTANCE_LIFETIME_THRESHOLD,
+                INSTANCE_BUMP_AMOUNT,
+            );
+        }
+        bump_instance(&env);
+        env.events()
+            .publish((symbol_short!("jurhld"), jurisdiction), min_ledgers);
+    }
+
+    /// The minimum holding period configured for a jurisdiction, if any
+    /// (issue #907).  `jurisdiction` is normalized as on the setter.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// - [`Error::InvalidJurisdiction`] — `jurisdiction` is not two letters.
+    pub fn get_jurisdiction_holding_period(env: Env, jurisdiction: String) -> Option<u64> {
+        let jurisdiction = normalize_jurisdiction(&env, &jurisdiction);
+        jurisdiction_holding_period(&env, &jurisdiction)
+    }
+
+    /// The holding period that applies to `holder` (issue #907): their own
+    /// period if set, otherwise their KYC jurisdiction's, otherwise `None`.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// None.
+    pub fn get_effective_holding_period(env: Env, holder: Address) -> Option<u64> {
+        let jurisdiction = env
+            .storage()
+            .persistent()
+            .get::<_, KycRecord>(&DataKey::Record(holder.clone()))
+            .map(|record| record.jurisdiction);
+        match jurisdiction {
+            Some(jurisdiction) => effective_holding_period(&env, &holder, &jurisdiction),
+            None => Self::get_min_holding_period(env, holder),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1728,6 +2067,29 @@ mod test_ttl_audit {
 }
 
 #[cfg(test)]
+mod test_bulk_status;
+#[cfg(test)]
 mod test;
 #[cfg(test)]
+mod test_jhaydeeee_jurisdiction_case;
+#[cfg(test)]
 mod test_check_transfer;
+#[cfg(test)]
+mod test_compliance_summary;
+
+/// Move the stored suspended-record count by `delta` (issue #917).
+fn adjust_suspended_count(env: &Env, delta: i32) {
+    let count: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::SuspendedCount)
+        .unwrap_or(0);
+    let next = if delta < 0 {
+        count.saturating_sub(delta.unsigned_abs())
+    } else {
+        count.saturating_add(delta as u32)
+    };
+    env.storage()
+        .instance()
+        .set(&DataKey::SuspendedCount, &next);
+}

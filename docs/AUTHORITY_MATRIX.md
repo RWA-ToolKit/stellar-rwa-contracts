@@ -50,6 +50,7 @@ any caller — no auth gate, no privileged check:
 | `accept_admin` | `("set_admin", old_admin)` | `new_admin: Address` | |
 | `set_min_holding_period` | `("minhld", holder)` | `min_ledgers: u64` | |
 | `record_acquisition` | `("acquired", holder)` | `ledger: u64` | Only emitted on first acquisition; idempotent. |
+| `set_jurisdiction_holding_period` | `("jurhld", jurisdiction)` | `min_ledgers: u64` | Also emitted when clearing (`0`). |
 | `prune_expired` | `("expired", address)` | `expires_at: u32` | One event per pruned address. |
 
 ## compliance (`contracts/compliance`)
@@ -67,6 +68,7 @@ any caller — no auth gate, no privileged check:
 | `prune_expired` | Admin | `Error::Unauthorized` (#5) |
 | `set_min_holding_period` | Admin | `Error::Unauthorized` (#5) |
 | `record_acquisition` | Admin | `Error::Unauthorized` (#5) |
+| `set_jurisdiction_holding_period` | Admin | `Error::Unauthorized` (#5) |
 | `propose_admin` | Admin | `Error::Unauthorized` (#5) |
 | `cancel_admin_proposal` | Admin | `Error::Unauthorized` (#5); `Error::NoPendingAdmin` (#7) if no proposal |
 | `accept_admin` | Pending admin (self) | `Error::Unauthorized` (#5) if not the proposed successor; `Error::NoPendingAdmin` (#7) if no proposal |
@@ -111,6 +113,7 @@ any caller — no auth gate, no privileged check:
 | `initialize` | None (bootstrap) — but only succeeds once | Second call panics `Error::AlreadyInitialized` (#1) |
 | `register_asset` | Self (the `issuer` address) | `require_auth` failure if `issuer` did not authorize |
 | `deactivate_asset` | Admin | `Error::Unauthorized` (#3) |
+| `backfill_type_summary` | Admin | `Error::Unauthorized` (#3) |
 | `propose_admin` | Admin | `Error::Unauthorized` (#3) |
 | `cancel_admin_proposal` | Admin | `Error::Unauthorized` (#3); `Error::NoPendingAdmin` (#8) if no proposal |
 | `accept_admin` | Pending admin (self) | `Error::Unauthorized` (#3) if not the proposed successor; `Error::NoPendingAdmin` (#8) if no proposal |
