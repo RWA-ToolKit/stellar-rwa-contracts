@@ -610,6 +610,47 @@ impl RegistryContract {
         out
     }
 
+    /// Returns assets whose valuation lies in `[min_valuation, max_valuation]`
+    /// (inclusive) among ids `[start_id, start_id + limit)` (issue #901).
+    ///
+    /// Follows the [`Self::get_all_assets`] cursor convention: `limit` is the
+    /// size of the id window scanned (clamped to [`MAX_PAGE_SIZE`], `0` yields
+    /// an empty `Vec`), so a call never reads more than one capped page.
+    /// Advance `start_id` by `limit` to continue; a window may hold fewer
+    /// matches than `limit`. Returns an empty `Vec` if `min_valuation >
+    /// max_valuation`. Inactive assets are included, as in `get_all_assets`.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    pub fn get_assets_by_valuation_range_page(
+        env: Env,
+        min_valuation: i128,
+        max_valuation: i128,
+        start_id: u64,
+        limit: u32,
+    ) -> Vec<AssetEntry> {
+        let mut out = Vec::new(&env);
+        if min_valuation > max_valuation {
+            return out;
+        }
+        let counter: u64 = env.storage().instance().get(&DataKey::Counter).unwrap_or(0);
+        let start = start_id.max(1);
+        let end = start
+            .saturating_add(limit.min(MAX_PAGE_SIZE) as u64)
+            .min(counter + 1);
+        let mut id = start;
+        while id < end {
+            let entry: Option<AssetEntry> = env.storage().persistent().get(&DataKey::Asset(id));
+            if let Some(entry) = entry {
+                if entry.valuation >= min_valuation && entry.valuation <= max_valuation {
+                    out.push_back(entry);
+                }
+            }
+            id += 1;
+        }
+        out
+    }
+
     /// Deactivate an asset. Admin only.
     ///
     /// Deactivated assets are excluded from TVL and the active count.
@@ -1506,6 +1547,8 @@ mod test_reactivate_asset_zero_input;
 mod test_reactivate_asset_events;
 #[cfg(test)]
 mod test_assets_page_zero_empty;
+#[cfg(test)]
+mod test_valreb_valuation_range;
 #[cfg(test)]
 mod test_ochedev6789_issuer_page_deactivated;
 #[cfg(test)]

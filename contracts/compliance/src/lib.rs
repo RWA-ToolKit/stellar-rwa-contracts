@@ -201,6 +201,9 @@ pub const ADMIN_PROPOSAL_TTL_LEDGERS: u32 = 7 * DAY_IN_LEDGERS;
 #[cfg(test)]
 mod test_jhaydeeee_record_acquisition;
 
+#[cfg(test)]
+mod test_valreb_suspend_batch;
+
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
 pub const VERSION: u32 = 3;
@@ -526,6 +529,58 @@ impl ComplianceContract {
         bump_instance(&env);
         env.events()
             .publish((symbol_short!("reinstat"), address), ());
+    }
+
+    /// Suspend many addresses in one admin call (issue #902). Mirrors
+    /// [`Self::add_to_allowlist_batch`]: one auth check, then the single
+    /// [`Self::suspend`] logic per address. All-or-nothing: any address
+    /// without a KYC record aborts the whole batch.
+    ///
+    /// # Errors
+    /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
+    /// - [`Error::RecordNotFound`] — an address has no KYC record.
+    ///
+    /// # Events
+    /// One `("suspend", address)` event per address.
+    pub fn suspend_batch(env: Env, admin: Address, addresses: Vec<Address>) {
+        require_admin(&env, &admin);
+        for address in addresses.iter() {
+            let mut record = load_record(&env, &address);
+            record.status = ComplianceStatus::Suspended;
+            env.storage()
+                .persistent()
+                .set(&DataKey::Record(address.clone()), &record);
+            env.events()
+                .publish((symbol_short!("suspend"), address), ());
+        }
+        bump_instance(&env);
+    }
+
+    /// Reinstate many suspended addresses in one admin call (issue #902).
+    /// All-or-nothing, like [`Self::suspend_batch`].
+    ///
+    /// # Errors
+    /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
+    /// - [`Error::RecordNotFound`] — an address has no KYC record.
+    /// - [`Error::NotSuspended`] — an address is not `Suspended`.
+    ///
+    /// # Events
+    /// One `("reinstat", address)` event per address.
+    pub fn reinstate_batch(env: Env, admin: Address, addresses: Vec<Address>) {
+        require_admin(&env, &admin);
+        for address in addresses.iter() {
+            let mut record = load_record(&env, &address);
+            if record.status != ComplianceStatus::Suspended {
+                panic_with_error(&env, Error::NotSuspended);
+            }
+            record.status = ComplianceStatus::Approved;
+            env.storage()
+                .persistent()
+                .set(&DataKey::Record(address.clone()), &record);
+            env.events()
+                .publish((symbol_short!("reinstat"), address), ());
+        }
+        bump_instance(&env);
     }
 
     /// Remove an address entirely from the allowlist.
