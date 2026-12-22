@@ -1,5 +1,9 @@
 # Registry Contract
 
+**Who should read this:** Integrators using registry reads and pagination,
+issuer operators registering or updating assets, and auditors reviewing
+registry authorization, validation, and duplicate-registration rules.
+
 A canonical on-chain index of every tokenized asset on the platform. Each issuer
 registers their asset-token contract; the registry assigns an incrementing id
 and reports total value locked (TVL).

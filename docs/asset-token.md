@@ -1,8 +1,8 @@
 # Asset Token — SEP-41 Conformance Audit
 
-Non-zero approvals require expiration strictly after the current ledger.
-Current or past expirations fail with `InvalidInput (#10)` before storage
-changes. Zero amounts still clear allowances regardless of expiration.
+**Who should read this:** Integrators implementing SEP-41 token calls, issuer
+operators managing token configuration and administrative controls, and
+auditors reviewing compliance gates, pause behavior, and interface deviations.
 
 This document tracks conformance of `contracts/asset-token/src/lib.rs` against
 the [SEP-41](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0041.md)
@@ -69,8 +69,6 @@ distribution flow.
 - `initialize(admin, name, symbol, asset_type, total_supply, decimals, compliance_contract, asset_description, valuation)` —
   stores metadata and mints `total_supply` to `admin`. The admin must already be
   compliance-approved. Admin auth. Once only.
-- `is_initialized() -> bool` — whether `initialize` has run (issue #912); for
-  deployment tooling. Public, no events. Same view on compliance and registry.
 - `transfer(from, to, amount)` — `from` auth; not paused; both parties compliant;
   `from` has balance; moves tokens.
 - `transfer_batch(from, transfers: Vec<(Address, i128)>)` — the batch
