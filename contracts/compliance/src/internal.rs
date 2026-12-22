@@ -4,9 +4,29 @@ use soroban_sdk::Env;
 
 use crate::Error;
 
+/// Maximum allowed minimum holding period, in ledgers.
+///
+/// Bounds the holding-period configuration so an admin (or a compromised admin
+/// key) cannot set an absurdly large value that would effectively freeze all
+/// holders' transfer eligibility indefinitely. Chosen as a generous horizon
+/// (~1 year at ~5s per ledger) while still catching obvious misconfiguration.
+pub(crate) const MAX_MIN_HOLDING_PERIOD_LEDGERS: u64 = 6_307_200;
+
 /// Abort the current invocation with the given contract error.
 pub(crate) fn panic_with_error(env: &Env, error: Error) -> ! {
     soroban_sdk::panic_with_error!(env, error)
+}
+
+/// Validate a configured minimum holding period (issue #829).
+///
+/// Rejects values above [`MAX_MIN_HOLDING_PERIOD_LEDGERS`] with a descriptive
+/// error so misconfiguration is caught at call time rather than silently
+/// accepted. A value of `0` is permitted and represents an explicitly disabled
+/// holding-period control; callers should surface that distinction via events.
+pub(crate) fn validate_min_holding_period(env: &Env, min_ledgers: u64) {
+    if min_ledgers > MAX_MIN_HOLDING_PERIOD_LEDGERS {
+        panic_with_error(env, Error::InvalidHoldingPeriod);
+    }
 }
 
 /// Normalize and validate a jurisdiction code (issue #47).
