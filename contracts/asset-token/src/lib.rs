@@ -26,6 +26,7 @@
 #[cfg(test)]
 extern crate std;
 
+use rwa_common::Eligibility;
 use soroban_sdk::{
     contract, contractclient, contracterror, contractimpl, contracttype, symbol_short, Address,
     Env, String, Vec,
@@ -45,6 +46,7 @@ mod test_guardian_scope;
 #[contractclient(name = "ComplianceClient")]
 pub trait ComplianceInterface {
     fn is_allowed(env: Env, address: Address) -> bool;
+    fn eligibility_of(env: Env, address: Address) -> Eligibility;
     fn get_allowlist(env: Env) -> Vec<Address>;
     fn get_jurisdiction(env: Env, address: Address) -> Option<String>;
     fn get_jurisdiction_cap(env: Env, jurisdiction: String) -> Option<u32>;
@@ -121,7 +123,11 @@ pub enum Error {
     InsufficientBalance = 4,
     InvalidAmount = 5,
     Paused = 6,
+    /// The sender fails the compliance gate. Call `check_eligibility` for the
+    /// reason (issue #849).
     SenderNotCompliant = 7,
+    /// The recipient fails the compliance gate. Call `check_eligibility` for
+    /// the reason (issue #849).
     RecipientNotCompliant = 8,
     Overflow = 9,
     InvalidInput = 10,
@@ -952,6 +958,56 @@ impl AssetTokenContract {
             .unwrap_or(0)
     }
 
+    /// Why each address passes or fails the compliance gate (issue #849).
+    ///
+    /// A rejected call fails with [`Error::SenderNotCompliant`] or
+    /// [`Error::RecipientNotCompliant`], and Soroban discards every event of a
+    /// failed call, so the reason cannot be published from the failing
+    /// transaction. Simulate this read-only view before submitting, or after a
+    /// rejection, to get it.
+    ///
+    /// Pass the parties the operation checks: `[from, to]` for `transfer` and
+    /// `transfer_from` (the spender is not checked), `[from, to_1, to_2, ..]`
+    /// for `transfer_batch`, the recipients for `mint`/`mint_batch`, and
+    /// `[from]` for `burn`. The result has one entry per address, in the same
+    /// order.
+    ///
+    /// It covers the compliance gate only. A transfer between `Allowed`
+    /// parties can still fail on pause, balance, allowance or jurisdiction
+    /// cap, and eligibility can change before a later transaction executes.
+    ///
+    /// If the configured compliance contract predates `eligibility_of`, this
+    /// falls back to `is_allowed` and reports a denial as
+    /// [`Eligibility::NotApproved`].
+    ///
+    /// Makes one cross-contract call per address, so keep to the batch sizes
+    /// recommended in `docs/asset-token.md`.
+    ///
+    /// # Parameters
+    /// - `addresses`: Addresses to query.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// - [`Error::NotInitialized`] — contract not yet initialized.
+    ///
+    /// # Events
+    /// None of its own; the `is_allowed` fallback may emit compliance events.
+    pub fn check_eligibility(env: Env, addresses: Vec<Address>) -> Vec<Eligibility> {
+        let meta = Self::metadata(&env);
+        let gate = ComplianceClient::new(&env, &meta.compliance_contract);
+        let mut out = Vec::new(&env);
+        for address in addresses.iter() {
+            out.push_back(match gate.try_eligibility_of(&address) {
+                Ok(Ok(eligibility)) => eligibility,
+                _ if gate.is_allowed(&address) => Eligibility::Allowed,
+                _ => Eligibility::NotApproved,
+            });
+        }
+        out
+    }
+
     /// Returns the current total token supply.
     ///
     /// # Parameters
@@ -995,7 +1051,9 @@ impl AssetTokenContract {
     ///   guardian.
     ///
     /// # Events
-    /// Emits topic `("pause",)` with data `caller`.
+    /// Emits topic `("pause", role)` with data `caller`, where `role` is the
+    /// symbol `admin` or `guardian` (issue #844). If one address holds both
+    /// roles, `admin` is reported, since it acts with the wider authority.
     pub fn pause(env: Env, caller: Address) {
         caller.require_auth();
         // Re-read the stored metadata on every call so the authorization check
@@ -1004,14 +1062,18 @@ impl AssetTokenContract {
         // a pause transaction was in flight, the stale guardian is rejected
         // here rather than being honoured from a cached value.
         let mut meta = Self::metadata(&env);
-        let is_guardian = meta.guardian.as_ref() == Some(&caller);
-        if meta.admin != caller && !is_guardian {
-            panic_err(&env, Error::Unauthorized);
-        }
+        let role = if meta.admin == caller {
+            symbol_short!("admin")
+        } else if meta.guardian.as_ref() == Some(&caller) {
+            symbol_short!("guardian")
+        } else {
+            panic_err(&env, Error::Unauthorized)
+        };
         meta.paused = true;
         env.storage().instance().set(&DataKey::Metadata, &meta);
         Self::bump(&env);
-        env.events().publish((symbol_short!("pause"),), caller);
+        env.events()
+            .publish((symbol_short!("pause"), role), caller);
     }
 
     /// Resume transfers and mints. Admin only; the guardian cannot unpause.
@@ -1027,7 +1089,8 @@ impl AssetTokenContract {
     /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
     ///
     /// # Events
-    /// Emits topic `("unpause",)` with data `admin`.
+    /// Emits topic `("unpause",)` with data `admin`. No role topic is needed:
+    /// only the admin can reach this call.
     pub fn unpause(env: Env, admin: Address) {
         let mut meta = Self::require_admin(&env, &admin);
         meta.paused = false;
@@ -1644,6 +1707,8 @@ impl AssetTokenContract {
 }
 
 #[cfg(test)]
+mod test_eligibility;
+#[cfg(test)]
 mod test_frozen_balance;
 #[cfg(test)]
 mod test_jurisdiction_cap;
@@ -1651,6 +1716,8 @@ mod test_jurisdiction_cap;
 mod test_makeem_approve;
 #[cfg(test)]
 mod test_mint_batch;
+#[cfg(test)]
+mod test_pause_role;
 
 #[cfg(test)]
 mod test_admin_proposal_expiry;

@@ -55,6 +55,16 @@ panic = "abort"
 codegen-units = 1
 lto = true
 
+# fuzz (#846): `release` aborts on panic, but natively a rejected contract call
+# is a panic the host catches, so fuzz targets that drive real contracts need
+# unwinding. Use with `cargo run --profile fuzz --bin <target>`.
+[profile.fuzz]
+inherits = "release"
+opt-level = 3
+panic = "unwind"
+codegen-units = 16
+lto = false
+
 # release-with-logs (#725): the release build with `debug-assertions` on, so
 # `log!`/debug output and debug_assert! checks are compiled in. It is for
 # deploying a debug build to a local sandbox or testnet and reading its logs,

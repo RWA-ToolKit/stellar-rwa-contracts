@@ -17,6 +17,10 @@ publish = false
 # directly so the invariants are exercised without needing the Soroban host.
 
 [dependencies]
+# asset-token and compliance are linked as rlibs and use the workspace's
+# soroban-sdk, so `asset_token_compliance` can drive both in one Env (#846).
+asset-token = { path = "../contracts/asset-token", features = ["testutils"] }
+rwa-common = { path = "../contracts/common" }
 compliance = { path = "../contracts/compliance", features = ["testutils"] }
 soroban-sdk = { version = "26", features = ["testutils"] }
 # arbitrary must stay on 1.3: soroban-sdk 26 requires `arbitrary = "~1.3.0"`,
@@ -44,3 +48,7 @@ path = "fuzz_targets/compliance_is_allowed.rs"
 [[bin]]
 name = "asset_token_transfer_batch"
 path = "fuzz_targets/asset_token_transfer_batch.rs"
+
+[[bin]]
+name = "asset_token_compliance"
+path = "fuzz_targets/asset_token_compliance.rs"
