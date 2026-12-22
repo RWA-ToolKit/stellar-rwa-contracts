@@ -677,7 +677,10 @@ impl DividendContract {
     pub fn claim(env: Env, distribution_id: u64, holder: Address) {
         holder.require_auth();
         let mut dist = Self::load(&env, distribution_id);
-        // Reject claims against any completed distribution — this covers both
+        // Reject claims against any completed distribution. Cancellation is
+        // intentionally allowed only before the first claim (issue #366), so
+        // refunding an untouched escrow cannot race with a holder claim; this
+        // guard also covers both
         // distributions that were fully paid out and those that were cancelled
         // (issue #427). Without this guard a holder can call `claim` after
         // `cancel_distribution` has returned the escrow to the admin, causing
