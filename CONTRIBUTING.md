@@ -98,17 +98,6 @@ cargo test
 cargo test -p compliance
 ```
 
-### Test file naming
-
-For a new, issue-specific regression test file, prefer
-`test_<issue-number>_<behavior>.rs` (for example,
-`test_558_get_assets_by_type_page_events.rs`). Put general tests that do not
-need a separate file in the contract's existing `test.rs` or focused test
-module. Contributor-handle prefixes in older files are historical; do not
-rename them, and do not add a new author prefix when an issue number or
-behavior-based name is available. Keep the test function name explicit about
-the invariant or failure being checked.
-
 ## Pre-PR checks
 
 Run the core local checks before opening a pull request:
@@ -180,56 +169,9 @@ cargo run --bin compliance_batch_allowlist
 ```
 
 Other compliance targets (`compliance_expiry`, `compliance_jurisdiction_race`,
-`compliance_is_allowed`) run the same way with their binary name.
-`asset_token_compliance` runs the real asset-token and compliance contracts
-together against an independent model of the rules (issue #846). To add a
+`compliance_is_allowed`) run the same way with their binary name. To add a
 target, create a file under `fuzz/fuzz_targets/`, register it as a `[[bin]]` in
 `fuzz/Cargo.toml`, and list it in [FUZZING.md](FUZZING.md).
-
-### Adding a fuzz target
-
-1. Add `fuzz/fuzz_targets/<target_name>.rs`. Follow the existing host-side
-   harnesses: define an `Arbitrary` input, generate deterministic cases from
-   `Unstructured`, call a small model or the contract test client, and assert a
-   named invariant. Keep a reproducible seed when the target accepts one.
-2. Register the binary in `fuzz/Cargo.toml`:
-   ```toml
-   [[bin]]
-   name = "<target_name>"
-   path = "fuzz_targets/<target_name>.rs"
-   ```
-3. Run it from the repository root with
-   `cargo run -p rwa-fuzz --bin <target_name>` and document the invariant,
-   input model, and relevant bug or issue in `FUZZING.md`.
-4. The current CI workflow excludes `rwa-fuzz` from the Wasm build and does not
-   run the host fuzz binaries. If a CI fuzz smoke job is added, include the new
-   binary in its explicit target list and keep its runtime bounded.
-
-Minimal deterministic harness shape:
-
-```rust
-use arbitrary::{Arbitrary, Unstructured};
-
-#[derive(Arbitrary, Clone, Copy)]
-struct Input {
-    balance: u64,
-    amount: u64,
-}
-
-fn main() {
-    let raw: Vec<u8> = (0u8..=255).cycle().take(4096).collect();
-    let mut data = Unstructured::new(&raw);
-    for _ in 0..1_000 {
-        let Ok(input) = Input::arbitrary(&mut data) else { break };
-        if let Some(remaining) = input.balance.checked_sub(input.amount) {
-            assert!(remaining <= input.balance);
-        }
-    }
-}
-```
-
-Replace the example arithmetic with the contract invariant under review; add
-the target to `fuzz/Cargo.toml` and the guide before submitting it.
 
 ## Contract interface specs
 
@@ -282,14 +224,44 @@ This funds the identity, builds, deploys and initializes all four contracts,
 approves the issuer on compliance, deploys a sample asset, and registers it.
 Copy the printed contract ids into [DEPLOYMENTS.md](DEPLOYMENTS.md).
 
-## Reviewing deployment scripts
+## soroban-sdk upgrade policy
 
-Changes under `scripts/` receive the same security review as changes under
-`contracts/**/src/`. These scripts select networks, identities, contract ids,
-and deployment arguments, so reviewers should trace untrusted inputs and shell
-expansion, verify that secrets are never printed or persisted, and check the
-failure path before approving. Keep the relevant `bash -n` and ShellCheck CI
-checks passing; never use a real mainnet identity or key in a test.
+`Cargo.toml` declares `soroban-sdk = "26"`, so Cargo may resolve any `26.x.y`;
+`Cargo.lock` holds the exact version every build and CI run uses. The SDK
+embeds the Soroban host, so an upgrade changes what the contracts are tested
+against even when no contract code changes. The rules:
+
+- **Upgrades are PRs, never side effects.** Don't run a bare `cargo update`
+  in an unrelated PR; if `Cargo.lock` moves the SDK or any `soroban-*` crate,
+  revert that part or split it into its own PR.
+- **Minor and patch releases** arrive through the weekly grouped Dependabot PR
+  (`.github/dependabot.yml`). Merge it only after the whole CI suite passes
+  against the new lockfile (tests, Wasm build, interface specs, audit), and
+  `cargo build -p rwa-fuzz` succeeds locally, since CI does not build the fuzz
+  crate. Compare the Wasm sizes in the build job summary with `main`, and read
+  the SDK release notes for host or XDR changes even when CI is green.
+- **Major releases** are manual (Dependabot ignores them). Change the version in
+  `Cargo.toml` and `fuzz/Cargo.toml` in a dedicated PR. Besides full CI, run
+  each fuzz target for a while (see [Fuzzing](#fuzzing)), regenerate the
+  interface specs, and bump each contract's `VERSION` if its ABI or behaviour
+  changes.
+- **Early warning:** the scheduled `SDK compatibility (next)` workflow
+  (`.github/workflows/sdk-next.yml`) builds and tests against the newest 26.x,
+  the next stable major and the newest pre-release every Monday, so breakage is
+  known before an upgrade is needed.
+- **Record it.** Every SDK bump gets a `CHANGELOG.md` entry naming the old and
+  new versions. Re-check the pins that depend on the host in the same PR: the
+  `ed25519-dalek = "=2.2"` pin, the `RUSTSEC-2024-0344` advisory ignore and the
+  `arbitrary` ignore in `dependabot.yml`.
+
+### The ed25519-dalek pin
+
+`ed25519-dalek` is pinned to `=2.2` because the host in soroban-sdk 26 fails
+to compile with ed25519-dalek 3.0 (Dependabot's bump in #790). The
+`ed25519-dalek-next` job in `sdk-next.yml` builds and tests the workspace
+against the newest ed25519-dalek release every Monday. When that job passes,
+open a PR that lifts the pin, the Dependabot ignore and, if no longer reached,
+the advisory ignore together.
 
 ## Changelog convention
 
@@ -328,12 +300,13 @@ will pass without a `CHANGELOG.md` entry.
   user-visible behaviour change — new function, changed error, altered
   validation — needs a real entry, not the label.
 - Reviewers may ask you to remove the label and add an entry instead.
-For a behavior fix, name the regression test file and test function in the
-changelog bullet when one was added or updated. If a behavior change needs no
-new regression test, state the reason in the PR description. Documentation-only
-changes should say that no behavioral test was added; do not invent a test
-reference. The changelog CI check verifies the entry is present but does not
-currently validate test-file references automatically.
+======
+
+<<<<<<< SEARCH
+Refactor / docs-only PR (no contract source change — CI skip):
+=======
+Refactor / docs-only PR (no contract source change — CI skip; if the PR still
+touches `contracts/**`, add the `skip-changelog` label):
 
 Add your entry under the `## [Unreleased]` heading, in the appropriate
 subsection (`Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`),
@@ -383,19 +356,6 @@ Guidelines:
 - When a release is cut, move the `Unreleased` entries under a new version
   heading with the release date.
 
-## Cargo and on-chain contract versions
-
-The package versions in the contract `Cargo.toml` files and the `VERSION`
-constants returned by deployed contracts are intentionally separate. Cargo
-versions describe workspace package metadata; `VERSION` identifies the on-chain
-ABI and behavior/storage schema consumed by clients and indexers.
-
-Do not infer a deployed contract's source revision from its Cargo version, and
-do not bump Cargo versions merely because an on-chain `VERSION` changes. When
-changing externally observable behavior or storage layout, bump that contract's
-`VERSION`, add the corresponding changelog entry, and use the commit or release
-tag that deployed the contract to map it to source.
-
 ## The compliance model & cross-contract calls
 
 The **compliance** contract is the source of truth for who may hold or transfer
@@ -430,11 +390,8 @@ needs **no changes** because it only calls `is_allowed`.
 
 1. **Add state** if needed — extend the `DataKey` enum (e.g. a new
    `MinInvestment(Address)` key) and a setter guarded by `require_admin`.
-2. **Enforce it in `evaluate`** (`contracts/compliance/src/eligibility.rs`) — add
-   a check that returns a denial when the rule is violated, and a reason for it
-   at the end of `Eligibility` in `contracts/common/src/eligibility.rs`.
-   `is_allowed` and `eligibility_of` both follow from it. Keep `evaluate` total
-   (never panic).
+2. **Enforce it in `is_allowed`** — add a check that returns `false` when the
+   rule is violated. Keep `is_allowed` total (never panic).
 3. **Emit an event** for the admin action so indexers can track it.
 4. **Add tests** — a happy path plus a rejection path (see
    `contracts/compliance/src/test.rs` for the pattern, e.g.

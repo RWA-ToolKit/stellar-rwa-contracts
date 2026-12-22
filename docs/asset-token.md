@@ -105,7 +105,17 @@ distribution flow.
   address passes or fails the compliance gate. See
   [Why was a transfer rejected?](#why-was-a-transfer-rejected-issue-849).
 - `get_metadata() -> AssetMetadata`
-- `update_valuation(admin, new_valuation)` — admin auth.
+- `update_valuation(admin, new_valuation)` — admin auth. Rejected with
+  `ValuationCooldownActive` within the configured cooldown of the previous
+  valuation change (issue #921).
+- `override_valuation(admin, new_valuation)` — admin auth; skips the cooldown
+  for urgent corrections. The per-update cap still applies and the cooldown
+  restarts.
+- `set_valuation_cooldown(admin, ledgers)` — admin auth; minimum ledgers
+  between `update_valuation` calls, `0` (default) to disable, at most
+  `MAX_VALUATION_COOLDOWN_LEDGERS` (30 days).
+- `get_valuation_cooldown() -> u32`, `get_last_valuation_ledger() -> Option<u32>`,
+  `valuation_cooldown_remaining() -> u32`
 - `set_compliance(admin, compliance)` — admin auth; repoints the gate.
 - `propose_admin(admin, new_admin)` — admin auth; records a pending successor.
   The role does not move yet.
@@ -172,6 +182,7 @@ confirmed, so the swap can be rolled back by repointing to it if needed.
 | 12   | NoPendingAdmin         | `accept_admin`/`cancel_admin_proposal` with nothing pending |
 | 13   | InsufficientAllowance  | `transfer_from` over allowance / expired |
 | 14   | ValuationChangeTooLarge | single `update_valuation` moves value beyond the per-update cap |
+| 17   | ValuationCooldownActive | `update_valuation` within the configured cooldown (#921) |
 
 ## Why was a transfer rejected? (issue #849)
 

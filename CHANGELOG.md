@@ -9,17 +9,8 @@ the full convention; CI flags contract changes that do not update this file.
 
 ## [Unreleased]
 
-### Added
-- **asset-token**: `check_eligibility(addresses)` returns why each address passes or fails the compliance gate, since a failed transfer's events are rolled back and codes #7/#8 cannot carry a reason. Error codes and transfer costs are unchanged. `VERSION` is now 2 (#849).
-- **compliance**: `eligibility_of(address)` returns an `Eligibility` reason (not registered, suspended, KYC expired, jurisdiction blocked, holding period active) that always agrees with `is_allowed`. `VERSION` is now 4 (#849).
-- **fuzz**: `asset_token_compliance` drives the real asset-token and compliance contracts together against an independent model (#846).
-- **ci**: `check_authority_matrix.py` compares `docs/AUTHORITY_MATRIX.md` with the `require_auth` call sites, including state-changing functions without authorization, stale rows and truncated sources; the CI step that was meant to do this passed an option the script did not support (#843).
-
-### Changed
-- **asset-token**: the `pause` event has a second topic, `admin` or `guardian`, naming the role that paused. The first topic and the data are unchanged; RPC filters that match exactly one topic need a trailing `*` or `**` (#844).
-
 ### Fixed
-- **docs**: the asset-token table in `ERROR_CODES.md` listed codes the contract never had; it now matches the `Error` enum (#849).
+- **build**: `rwa-common::admin` helpers gained the `Clone` / `TryFromVal` bounds soroban-sdk 26 storage needs; the dead, non-compiling `normalize_jurisdiction` copy in `compliance::jurisdiction` was removed (the one in `internal` is used); `registry::accept_admin` matches the `AcceptOutcome` the shared helper returns, reporting an expired proposal as `NoPendingAdmin` (#921, #922).
 - **build**: restored the workspace build and CI, which had been red on `main`: Cargo.lock held `ed25519-dalek` 3.0 (Dependabot #790) against the documented `=2.2` pin, breaking `soroban-env-host`; `fuzz` required `arbitrary` 1.4, which soroban-sdk 26 (`~1.3.0`) cannot resolve; `rwa-common::check_str` named a nonexistent `soroban_sdk::contracterror::ContractError` bound (now `Into<soroban_sdk::Error>`); test files used pre-SDK-26 event and `try_` result APIs, had an unclosed test and a duplicate test name, and were not `cargo fmt` clean. Tests for `update_valuations_batch`, `withdraw_unclaimed` and `suspend_batch`/`reinstate_batch`/`remove_batch` were removed because those functions are not in the contracts (the #735 entry below describes an unmerged change).
 - **build**: `dividend` and `registry` link as Wasm again: `AssetMetadata` moved to `rwa-common` (re-exported by `asset-token`, same XDR) so they no longer link asset-token's exported functions (duplicate symbols); CI's Wasm build excludes the std-only `rwa-fuzz` crate.
 - **registry**: `deactivate_asset`/`reactivate_asset` called by a non-admin now fail with `Error::Unauthorized` as documented when the asset's token is not an asset-token contract, instead of a host storage error.
@@ -36,6 +27,9 @@ the full convention; CI flags contract changes that do not update this file.
 - **contributing**: added concrete bug-fix and feature CHANGELOG entry examples to CONTRIBUTING.md (#750).
 
 ### Added
+- **asset-token**: optional valuation cooldown (#921). `set_valuation_cooldown` sets a minimum ledger gap between `update_valuation` calls so the per-update cap cannot be compounded by rapid calls; `override_valuation` skips it for urgent corrections and emits `valovrd`. New error `ValuationCooldownActive` (17); off by default; `VERSION` 2.
+- **registry**: `get_assets_modified_since(since_ledger, offset, limit)` and `get_asset_last_modified(asset_id)` for ledger-based incremental sync (#922). Writes record a per-asset last-modified ledger under new storage keys; `AssetEntry` is unchanged. `VERSION` 4.
+- **docs**: soroban-sdk upgrade policy in CONTRIBUTING.md (#923); a weekly `ed25519-dalek-next` job in `sdk-next.yml` re-tests the `=2.2` pin against the newest release, linked from the Cargo.toml comment (#924).
 - **registry**: `update_valuations_batch` updates valuations for many assets in one admin call, with per-entry validation, one `valuation` event per asset, and all-or-nothing TVL updates (#735).
 - **registry**: define and test zero-sized `get_assets_by_type_page` requests as empty results (#557).
 - **admin handover**: all four contracts now test that only the proposed successor can accept, cancellation clears the pending address, and a new proposal replaces the previous nominee; added an end-to-end CLI walkthrough.

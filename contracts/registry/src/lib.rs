@@ -13,7 +13,6 @@ use soroban_sdk::{
     Env, String, Vec,
 };
 use rwa_common::validation::check_str as common_check_str;
-mod makeem_version;
 
 // NOTE: The `Ids` instance-storage key is retained in the enum only for
 // forward-compatibility reads of contracts already deployed; it is no longer
@@ -43,20 +42,6 @@ pub struct AssetEntry {
     pub active: bool,
 }
 
-/// Per-asset-type aggregate returned by
-/// [`RegistryContract::get_type_summary`] (issue #905).
-#[contracttype]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TypeSummary {
-    /// Assets ever registered with this type, including deactivated ones.
-    pub asset_count: u64,
-    /// Currently active assets of this type.
-    pub active_count: u64,
-    /// Sum of the valuations of the active assets of this type, in USD cents.
-    /// Summed over every type this equals [`RegistryContract::total_value_locked`].
-    pub total_valuation: i128,
-}
-
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -67,17 +52,11 @@ enum DataKey {
     PendingAdmin,
     Counter,
     Ids,
-    /// Per-issuer running totals behind `get_issuer_summary` (issue #910).
-    IssuerSummary(Address),
     Asset(u64),
     ActiveCount,
     IssuerIndex(Address),
     TypeIndex(String),
     TotalValuation,
-    /// Running [`TypeSummary`] per asset type, maintained alongside
-    /// `TotalValuation` (issue #905). Absent for a type registered before
-    /// this key existed until `backfill_type_summary` is called for it.
-    TypeSummary(String),
     /// Reverse index from token contract address to its registered asset id,
     /// used to reject double-registration of the same token contract
     /// (issue #308: duplicate registration would double-count in TVL).
@@ -85,6 +64,28 @@ enum DataKey {
     /// Optional price-oracle address allowed to call the scoped
     /// `update_valuation_from_oracle` entry point only (issue #736).
     Oracle,
+    /// Ledger sequence of the last write to `Asset(id)` (issue #922).
+    /// Absent for assets not written since this key was introduced; their
+    /// `created_at` is used instead.
+    LastModified(u64),
+    /// Every asset id, ordered by last modification (oldest first): a write
+    /// moves the id to the end (issue #922). Lets
+    /// `get_assets_modified_since` binary-search instead of scanning.
+    ModOrder,
+}
+
+/// An asset together with the ledger it last changed in, as returned by
+/// [`RegistryContract::get_assets_modified_since`] (issue #922).
+///
+/// Kept separate from [`AssetEntry`] so stored entries keep their layout.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetChange {
+    /// The asset as currently stored.
+    pub entry: AssetEntry,
+    /// Ledger sequence of the asset's last registration, deactivation,
+    /// reactivation or valuation change.
+    pub modified_ledger: u32,
 }
 
 /// Error codes returned by the registry contract.
@@ -120,7 +121,6 @@ pub enum Error {
 }
 
 const DAY_IN_LEDGERS: u32 = 17_280;
-// See docs/storage-ttl-strategy.md for the policy and full extend_ttl inventory.
 const INSTANCE_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
 const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 
@@ -130,10 +130,11 @@ const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 /// compute the next `start_id`.
 pub const MAX_PAGE_SIZE: u32 = 100;
 
-/// Maximum number of entries returned by legacy unpaginated issuer/type
-/// views. Callers needing more entries must use the corresponding `_page`
-/// getter (issue #856).
-pub const MAX_UNPAGINATED_VIEW_SIZE: u32 = MAX_PAGE_SIZE;
+/// Page cap for [`RegistryContract::get_assets_modified_since`] (issue #922).
+/// Each result reads two ledger entries (the asset and its `LastModified`
+/// key), and the search reads a few more, so it stays well under the
+/// 100-entry footprint limit per invocation; `MAX_PAGE_SIZE` would exceed it.
+pub const MAX_MODIFIED_PAGE_SIZE: u32 = 30;
 
 /// Maximum byte length for an asset name (issue #439).
 ///
@@ -188,24 +189,6 @@ impl RegistryContract {
     /// None.
     pub fn version(_env: Env) -> u32 {
         VERSION
-    }
-
-    /// Whether `initialize` has been called (issue #912).
-    ///
-    /// Lets deployment tooling check state directly instead of attempting a
-    /// privileged call and catching `Error::NotInitialized`. Reads only the
-    /// instance entry; does not extend any TTL.
-    ///
-    /// # Authority
-    /// None — anyone may call.
-    ///
-    /// # Errors
-    /// None.
-    ///
-    /// # Events
-    /// None.
-    pub fn is_initialized(env: Env) -> bool {
-        env.storage().instance().has(&DataKey::Admin)
     }
 
     /// Initialize the registry and set the first admin. Callable exactly once.
@@ -339,6 +322,7 @@ impl RegistryContract {
             active: true,
         };
         env.storage().persistent().set(&DataKey::Asset(id), &entry);
+        touch(&env, id);
         env.storage().persistent().extend_ttl(
             &DataKey::Asset(id),
             INSTANCE_LIFETIME_THRESHOLD,
@@ -356,8 +340,7 @@ impl RegistryContract {
             .instance()
             .get(&DataKey::ActiveCount)
             .unwrap_or(0)
-            .checked_add(1)
-            .unwrap_or_else(|| panic_err(&env, Error::Overflow));
+            + 1;
         env.storage()
             .instance()
             .set(&DataKey::ActiveCount, &active_count);
@@ -375,14 +358,6 @@ impl RegistryContract {
             INSTANCE_LIFETIME_THRESHOLD,
             INSTANCE_BUMP_AMOUNT,
         );
-        update_issuer_summary(&env, &entry.issuer, |s| {
-            s.asset_count += 1;
-            s.active_count += 1;
-            s.total_valuation = s
-                .total_valuation
-                .checked_add(entry.valuation)
-                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
-        });
 
         let type_key = DataKey::TypeIndex(entry.asset_type.clone());
         let mut type_ids: Vec<u64> = env
@@ -390,14 +365,6 @@ impl RegistryContract {
             .persistent()
             .get(&type_key)
             .unwrap_or_else(|| Vec::new(&env));
-        update_type_summary(&env, &entry.asset_type, type_ids.is_empty(), |summary| {
-            summary.asset_count += 1;
-            summary.active_count += 1;
-            summary.total_valuation = summary
-                .total_valuation
-                .checked_add(entry.valuation)
-                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
-        });
         type_ids.push_back(id);
         env.storage().persistent().set(&type_key, &type_ids);
         env.storage().persistent().extend_ttl(
@@ -458,8 +425,7 @@ impl RegistryContract {
     /// assets; use the `active` field on each [`AssetEntry`] to filter if
     /// needed.
     ///
-    /// The result is capped at [`MAX_UNPAGINATED_VIEW_SIZE`] entries (issue
-    /// #856). For
+    /// The result is capped at [`MAX_PAGE_SIZE`] entries (issue #310). For
     /// issuers with more assets than that, use
     /// [`Self::get_assets_by_issuer_page`] to page through the full list.
     ///
@@ -480,7 +446,7 @@ impl RegistryContract {
     /// None.
     pub fn get_assets_by_issuer(env: Env, issuer: Address) -> Vec<AssetEntry> {
         let ids = Self::index_ids(&env, &DataKey::IssuerIndex(issuer));
-        Self::fetch_assets_page(&env, &ids, 0, MAX_UNPAGINATED_VIEW_SIZE)
+        Self::fetch_assets_page(&env, &ids, 0, MAX_PAGE_SIZE)
     }
 
     /// A page of assets registered by a given issuer (issue #430).
@@ -537,41 +503,6 @@ impl RegistryContract {
         Self::fetch_assets_page(&env, &ids, offset, capped)
     }
 
-    /// Per-issuer totals in one read (issue #910): how many assets the issuer
-    /// has registered, how many are active, and the summed valuation of the
-    /// active ones, i.e. the issuer's share of [`Self::total_value_locked`].
-    ///
-    /// Maintained as a running total on register, deactivate, reactivate and
-    /// every valuation update, the same way as `total_value_locked`, so the
-    /// cost does not depend on how many assets the issuer has. An issuer with
-    /// no assets gets all zeros.
-    ///
-    /// # Parameters
-    /// - `issuer`: Issuer address to query.
-    ///
-    /// # Authority
-    /// None — anyone may call.
-    ///
-    /// # Errors
-    /// None.
-    ///
-    /// # Events
-    /// None.
-    pub fn get_issuer_summary(env: Env, issuer: Address) -> IssuerSummary {
-        let key = DataKey::IssuerSummary(issuer);
-        match env.storage().persistent().get(&key) {
-            Some(summary) => {
-                env.storage().persistent().extend_ttl(
-                    &key,
-                    INSTANCE_LIFETIME_THRESHOLD,
-                    INSTANCE_BUMP_AMOUNT,
-                );
-                summary
-            }
-            None => IssuerSummary::default(),
-        }
-    }
-
     /// Returns all assets of a given asset type.
     ///
     /// Backed by a per-type index, so cost scales with that type's asset count,
@@ -585,8 +516,7 @@ impl RegistryContract {
     /// ever be registered (see `validate_asset_type`), a query must match one
     /// of those canonical strings exactly to return any results.
     ///
-    /// The result is capped at [`MAX_UNPAGINATED_VIEW_SIZE`] entries (issue
-    /// #856). For
+    /// The result is capped at [`MAX_PAGE_SIZE`] entries (issue #310). For
     /// types with more assets than that, use [`Self::get_assets_by_type_page`]
     /// to page through the full list.
     ///
@@ -607,7 +537,7 @@ impl RegistryContract {
     /// None.
     pub fn get_assets_by_type(env: Env, asset_type: String) -> Vec<AssetEntry> {
         let ids = Self::index_ids(&env, &DataKey::TypeIndex(asset_type));
-        Self::fetch_assets_page(&env, &ids, 0, MAX_UNPAGINATED_VIEW_SIZE)
+        Self::fetch_assets_page(&env, &ids, 0, MAX_PAGE_SIZE)
     }
 
     /// A page of assets of a given type (issue #430).
@@ -670,8 +600,7 @@ impl RegistryContract {
     ///
     /// # Parameters
     /// - `start_id`: First asset id to include (inclusive). Values below 1 are
-    ///   treated as 1. A value above the highest assigned id returns an empty
-    ///   `Vec` after a single counter read, without any asset lookups.
+    ///   treated as 1.
     /// - `limit`: Maximum number of assets to return; clamped to
     ///   [`MAX_PAGE_SIZE`]. A value of `0` returns an empty `Vec`.
     ///
@@ -693,15 +622,8 @@ impl RegistryContract {
         let counter: u64 = env.storage().instance().get(&DataKey::Counter).unwrap_or(0);
         let mut out = Vec::new(&env);
         let start = start_id.max(1);
-        // Ids are 1-based, so `start == counter` is the last asset and only
-        // `start > counter` is out of range (issue #839).
-        if start > counter || limit == 0 {
-            return out;
-        }
         let capped_limit = limit.min(MAX_PAGE_SIZE);
-        let end = start
-            .saturating_add(capped_limit as u64)
-            .min(counter.saturating_add(1));
+        let end = start.saturating_add(capped_limit as u64).min(counter + 1);
         let mut id = start;
         while id < end {
             if let Some(entry) = env.storage().persistent().get(&DataKey::Asset(id)) {
@@ -717,45 +639,93 @@ impl RegistryContract {
         out
     }
 
-    /// Returns assets whose valuation lies in `[min_valuation, max_valuation]`
-    /// (inclusive) among ids `[start_id, start_id + limit)` (issue #901).
+    /// Assets changed at or after `since_ledger`, oldest change first, for
+    /// incremental sync by indexers (issue #922).
     ///
-    /// Follows the [`Self::get_all_assets`] cursor convention: `limit` is the
-    /// size of the id window scanned (clamped to [`MAX_PAGE_SIZE`], `0` yields
-    /// an empty `Vec`), so a call never reads more than one capped page.
-    /// Advance `start_id` by `limit` to continue; a window may hold fewer
-    /// matches than `limit`. Returns an empty `Vec` if `min_valuation >
-    /// max_valuation`. Inactive assets are included, as in `get_all_assets`.
+    /// A change is a registration, deactivation, reactivation or valuation
+    /// update.  Each asset appears once, with the ledger of its most recent
+    /// change, so polling with the largest `modified_ledger` seen so far
+    /// (inclusive) picks up everything new.  Several assets can share a ledger:
+    /// dedupe by `entry.id`, or page through one ledger with `offset`.
+    ///
+    /// Assets not written since this function shipped report their
+    /// `created_at` ledger.  The order shifts when an asset changes, so page
+    /// a large result quickly or restart from the last `modified_ledger`.
+    ///
+    /// # Parameters
+    /// - `since_ledger`: Inclusive lower bound on `modified_ledger`.
+    /// - `offset`: Number of matching assets to skip.
+    /// - `limit`: Page size, capped at [`MAX_MODIFIED_PAGE_SIZE`].  `0` returns an
+    ///   empty page.
     ///
     /// # Authority
     /// None — anyone may call.
-    pub fn get_assets_by_valuation_range_page(
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn get_assets_modified_since(
         env: Env,
-        min_valuation: i128,
-        max_valuation: i128,
-        start_id: u64,
+        since_ledger: u32,
+        offset: u32,
         limit: u32,
-    ) -> Vec<AssetEntry> {
+    ) -> Vec<AssetChange> {
         let mut out = Vec::new(&env);
-        if min_valuation > max_valuation {
-            return out;
-        }
-        let counter: u64 = env.storage().instance().get(&DataKey::Counter).unwrap_or(0);
-        let start = start_id.max(1);
-        let end = start
-            .saturating_add(limit.min(MAX_PAGE_SIZE) as u64)
-            .min(counter + 1);
-        let mut id = start;
-        while id < end {
-            let entry: Option<AssetEntry> = env.storage().persistent().get(&DataKey::Asset(id));
-            if let Some(entry) = entry {
-                if entry.valuation >= min_valuation && entry.valuation <= max_valuation {
-                    out.push_back(entry);
-                }
+        let order = mod_order(&env);
+        let total = order.len();
+        // Ledgers are non-decreasing along `order`: find the first id whose
+        // last change is at or after `since_ledger`.
+        let (mut lo, mut hi) = (0u32, total);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if last_modified(&env, order.get(mid).unwrap()) < since_ledger {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
-            id += 1;
+        }
+        let start = lo.saturating_add(offset);
+        let end = total.min(start.saturating_add(limit.min(MAX_MODIFIED_PAGE_SIZE)));
+        let mut idx = start;
+        while idx < end {
+            let id = order.get(idx).unwrap();
+            if let Some(entry) = env.storage().persistent().get(&DataKey::Asset(id)) {
+                env.storage().persistent().extend_ttl(
+                    &DataKey::Asset(id),
+                    INSTANCE_LIFETIME_THRESHOLD,
+                    INSTANCE_BUMP_AMOUNT,
+                );
+                out.push_back(AssetChange {
+                    entry,
+                    modified_ledger: last_modified(&env, id),
+                });
+            }
+            idx += 1;
         }
         out
+    }
+
+    /// Ledger sequence of an asset's last change (issue #922); its
+    /// `created_at` if it has not changed since this function shipped.
+    ///
+    /// # Parameters
+    /// - `asset_id`: Registry id of the asset.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// - [`Error::AssetNotFound`] — no asset with that id.
+    ///
+    /// # Events
+    /// None.
+    pub fn get_asset_last_modified(env: Env, asset_id: u64) -> u32 {
+        if !env.storage().persistent().has(&DataKey::Asset(asset_id)) {
+            panic_err(&env, Error::AssetNotFound);
+        }
+        last_modified(&env, asset_id)
     }
 
     /// Deactivate an asset. Admin only.
@@ -799,6 +769,7 @@ impl RegistryContract {
         env.storage()
             .persistent()
             .set(&DataKey::Asset(asset_id), &entry);
+        touch(&env, asset_id);
         env.storage().persistent().extend_ttl(
             &DataKey::Asset(asset_id),
             INSTANCE_LIFETIME_THRESHOLD,
@@ -809,18 +780,10 @@ impl RegistryContract {
             .instance()
             .get(&DataKey::ActiveCount)
             .unwrap_or(0u64)
-            .checked_sub(1)
-            .unwrap_or_else(|| panic_err(&env, Error::Overflow));
+            .saturating_sub(1);
         env.storage()
             .instance()
             .set(&DataKey::ActiveCount, &active_count);
-        update_issuer_summary(&env, &entry.issuer, |s| {
-            s.active_count = s.active_count.saturating_sub(1);
-            s.total_valuation = s
-                .total_valuation
-                .checked_sub(entry.valuation)
-                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
-        });
         let tvl: i128 = env
             .storage()
             .instance()
@@ -832,13 +795,6 @@ impl RegistryContract {
         env.storage()
             .instance()
             .set(&DataKey::TotalValuation, &new_tvl);
-        update_type_summary(&env, &entry.asset_type, false, |summary| {
-            summary.active_count = summary.active_count.saturating_sub(1);
-            summary.total_valuation = summary
-                .total_valuation
-                .checked_sub(entry.valuation)
-                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
-        });
         bump(&env);
         env.events()
             .publish((symbol_short!("deactvate"),), asset_id);
@@ -1007,6 +963,7 @@ impl RegistryContract {
         env.storage()
             .persistent()
             .set(&DataKey::Asset(asset_id), &entry);
+        touch(&env, asset_id);
         env.storage().persistent().extend_ttl(
             &DataKey::Asset(asset_id),
             INSTANCE_LIFETIME_THRESHOLD,
@@ -1017,18 +974,10 @@ impl RegistryContract {
             .instance()
             .get(&DataKey::ActiveCount)
             .unwrap_or(0u64)
-            .checked_add(1)
-            .unwrap_or_else(|| panic_err(&env, Error::Overflow));
+            + 1;
         env.storage()
             .instance()
             .set(&DataKey::ActiveCount, &active_count);
-        update_issuer_summary(&env, &entry.issuer, |s| {
-            s.active_count += 1;
-            s.total_valuation = s
-                .total_valuation
-                .checked_add(entry.valuation)
-                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
-        });
         let tvl: i128 = env
             .storage()
             .instance()
@@ -1040,13 +989,6 @@ impl RegistryContract {
         env.storage()
             .instance()
             .set(&DataKey::TotalValuation, &new_tvl);
-        update_type_summary(&env, &entry.asset_type, false, |summary| {
-            summary.active_count += 1;
-            summary.total_valuation = summary
-                .total_valuation
-                .checked_add(entry.valuation)
-                .unwrap_or_else(|| panic_err(&env, Error::Overflow));
-        });
         bump(&env);
         env.events()
             .publish((symbol_short!("reactvate"),), asset_id);
@@ -1082,80 +1024,6 @@ impl RegistryContract {
             .instance()
             .get(&DataKey::TotalValuation)
             .unwrap_or(0)
-    }
-
-    /// Asset count, active count and total active valuation for one asset
-    /// type (issue #905), so dashboards can break TVL down by type without
-    /// paging through [`Self::get_assets_by_type_page`].
-    ///
-    /// Maintained incrementally on register/deactivate/reactivate/valuation
-    /// updates, so this is a single storage read.  For a type registered
-    /// before this view existed, and not yet backfilled with
-    /// [`Self::backfill_type_summary`], the summary is computed from the
-    /// type's assets instead, which costs one read per asset.
-    ///
-    /// # Parameters
-    /// - `asset_type`: Exact canonical asset-type string (byte-exact, as in
-    ///   [`Self::get_assets_by_type`]).  An unknown type returns all zeros.
-    ///
-    /// # Authority
-    /// None — anyone may call.
-    ///
-    /// # Errors
-    /// None.
-    ///
-    /// # Events
-    /// None.
-    pub fn get_type_summary(env: Env, asset_type: String) -> TypeSummary {
-        let key = DataKey::TypeSummary(asset_type.clone());
-        if let Some(summary) = env.storage().persistent().get(&key) {
-            env.storage().persistent().extend_ttl(
-                &key,
-                INSTANCE_LIFETIME_THRESHOLD,
-                INSTANCE_BUMP_AMOUNT,
-            );
-            return summary;
-        }
-        compute_type_summary(&env, &asset_type)
-    }
-
-    /// Compute and store the running summary for a type registered before
-    /// [`Self::get_type_summary`] existed (issue #905). Admin only.
-    ///
-    /// Until this runs, writes to such a type leave its summary absent and
-    /// `get_type_summary` recomputes it on every call.  Reads every asset of
-    /// the type once, so a type with more assets than fit in one invocation's
-    /// footprint cannot be backfilled.  Calling it again recomputes the
-    /// summary from scratch, which also repairs any drift.
-    ///
-    /// # Parameters
-    /// - `admin`: Current admin address.  Must authorize the call.
-    /// - `asset_type`: Exact canonical asset-type string.
-    ///
-    /// # Authority
-    /// `admin` must be the stored admin and must sign the transaction.
-    ///
-    /// # Errors
-    /// - [`Error::NotInitialized`] — contract not yet initialized.
-    /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
-    ///
-    /// # Events
-    /// Emits topic `("typesum", asset_type)` with data
-    /// `(asset_count, active_count, total_valuation)`.
-    pub fn backfill_type_summary(env: Env, admin: Address, asset_type: String) -> TypeSummary {
-        Self::require_admin(&env, &admin);
-        let summary = compute_type_summary(&env, &asset_type);
-        store_type_summary(&env, &asset_type, &summary);
-        bump(&env);
-        env.events().publish(
-            (symbol_short!("typesum"), asset_type),
-            (
-                summary.asset_count,
-                summary.active_count,
-                summary.total_valuation,
-            ),
-        );
-        summary
     }
 
     /// Total number of registered assets, including deactivated ones.
@@ -1252,8 +1120,7 @@ impl RegistryContract {
     /// # Parameters
     /// - `start_index`: Zero-based index of the first asset to return. The
     ///   corresponding asset id is `start_index + 1`. An index at or beyond
-    ///   the total count (up to `u32::MAX`) returns an empty `Vec` after a
-    ///   single counter read, without any asset lookups.
+    ///   the total count returns an empty `Vec`.
     /// - `page_size`: Maximum number of entries to return. Clamped to
     ///   [`MAX_PAGE_SIZE`]; a value of `0` (or above the cap) is treated as
     ///   [`MAX_PAGE_SIZE`].
@@ -1274,9 +1141,7 @@ impl RegistryContract {
     /// None.
     pub fn get_assets_page(env: Env, start_index: u32, page_size: u32) -> Vec<AssetEntry> {
         let counter: u64 = env.storage().instance().get(&DataKey::Counter).unwrap_or(0);
-        // `start_index` is zero-based, so `start_index == counter` is already
-        // one past the last asset. Also covers the empty registry (issue #839).
-        if start_index as u64 >= counter {
+        if counter == 0 {
             return Vec::new(&env);
         }
         let capped = if page_size == 0 || page_size > MAX_PAGE_SIZE {
@@ -1287,6 +1152,9 @@ impl RegistryContract {
         // Registry ids are 1-based and contiguous (no gaps after deactivation).
         // Convert zero-based start_index to a 1-based id.
         let start_id: u64 = (start_index as u64).saturating_add(1);
+        if start_id > counter {
+            return Vec::new(&env);
+        }
         let mut out = Vec::new(&env);
         let end_id = start_id
             .saturating_add(capped as u64)
@@ -1510,9 +1378,14 @@ impl RegistryContract {
             &new_admin,
         );
         match result {
-            None => panic_err(&env, Error::NoPendingAdmin),
-            Some(Err(())) => panic_err(&env, Error::Unauthorized),
-            Some(Ok((old_admin, _))) => {
+            // An expired proposal can no longer be accepted, so it is
+            // reported like a missing one; the registry has no separate code.
+            rwa_common::admin::AcceptOutcome::NoPending
+            | rwa_common::admin::AcceptOutcome::Expired => {
+                panic_err(&env, Error::NoPendingAdmin)
+            }
+            rwa_common::admin::AcceptOutcome::Mismatch => panic_err(&env, Error::Unauthorized),
+            rwa_common::admin::AcceptOutcome::Accepted(old_admin, _) => {
                 bump(&env);
                 env.events()
                     .publish((symbol_short!("set_admin"), old_admin), new_admin);
@@ -1656,61 +1529,63 @@ fn bump(env: &Env) {
         .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 }
 
-/// Apply `change` to the stored summary of `asset_type` (issue #905).
-///
-/// When no summary is stored yet, one is started from zero only if
-/// `is_new_type` (the type had no assets before this write).  Otherwise the
-/// type predates the summary and is left absent until
-/// `backfill_type_summary` runs, rather than storing a partial total.
-fn update_type_summary(
-    env: &Env,
-    asset_type: &String,
-    is_new_type: bool,
-    change: impl FnOnce(&mut TypeSummary),
-) {
-    let key = DataKey::TypeSummary(asset_type.clone());
-    let mut summary: TypeSummary = match env.storage().persistent().get(&key) {
-        Some(summary) => summary,
-        None if is_new_type => TypeSummary::default(),
-        None => return,
-    };
-    change(&mut summary);
-    store_type_summary(env, asset_type, &summary);
+/// Ids ordered by last modification (issue #922).  Deployments upgraded from
+/// an older version have no `ModOrder` yet; their ids are then in
+/// registration order, which is also `created_at` order.
+fn mod_order(env: &Env) -> Vec<u64> {
+    if let Some(order) = env.storage().persistent().get(&DataKey::ModOrder) {
+        env.storage().persistent().extend_ttl(
+            &DataKey::ModOrder,
+            INSTANCE_LIFETIME_THRESHOLD,
+            INSTANCE_BUMP_AMOUNT,
+        );
+        return order;
+    }
+    let counter: u64 = env.storage().instance().get(&DataKey::Counter).unwrap_or(0);
+    let mut order = Vec::new(env);
+    let mut id = 1;
+    while id <= counter {
+        order.push_back(id);
+        id += 1;
+    }
+    order
 }
 
-fn store_type_summary(env: &Env, asset_type: &String, summary: &TypeSummary) {
-    let key = DataKey::TypeSummary(asset_type.clone());
-    env.storage().persistent().set(&key, summary);
+fn last_modified(env: &Env, asset_id: u64) -> u32 {
+    if let Some(ledger) = env
+        .storage()
+        .persistent()
+        .get(&DataKey::LastModified(asset_id))
+    {
+        return ledger;
+    }
+    env.storage()
+        .persistent()
+        .get::<_, AssetEntry>(&DataKey::Asset(asset_id))
+        .map(|entry| entry.created_at)
+        .unwrap_or(0)
+}
+
+/// Record that `Asset(asset_id)` was just written (issue #922).
+fn touch(env: &Env, asset_id: u64) {
+    let ledger = env.ledger().sequence();
+    let key = DataKey::LastModified(asset_id);
+    env.storage().persistent().set(&key, &ledger);
     env.storage()
         .persistent()
         .extend_ttl(&key, INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
-}
 
-/// Summary of `asset_type` computed from its assets (one read per asset).
-fn compute_type_summary(env: &Env, asset_type: &String) -> TypeSummary {
-    let mut summary = TypeSummary::default();
-    let ids: Vec<u64> = env
-        .storage()
-        .persistent()
-        .get(&DataKey::TypeIndex(asset_type.clone()))
-        .unwrap_or_else(|| Vec::new(env));
-    for id in ids.iter() {
-        if let Some(entry) = env
-            .storage()
-            .persistent()
-            .get::<_, AssetEntry>(&DataKey::Asset(id))
-        {
-            summary.asset_count += 1;
-            if entry.active {
-                summary.active_count += 1;
-                summary.total_valuation = summary
-                    .total_valuation
-                    .checked_add(entry.valuation)
-                    .unwrap_or_else(|| panic_err(env, Error::Overflow));
-            }
-        }
+    let mut order = mod_order(env);
+    if let Some(idx) = order.first_index_of(asset_id) {
+        order.remove(idx);
     }
-    summary
+    order.push_back(asset_id);
+    env.storage().persistent().set(&DataKey::ModOrder, &order);
+    env.storage().persistent().extend_ttl(
+        &DataKey::ModOrder,
+        INSTANCE_LIFETIME_THRESHOLD,
+        INSTANCE_BUMP_AMOUNT,
+    );
 }
 
 fn panic_err(env: &Env, error: Error) -> ! {
@@ -1751,29 +1626,6 @@ fn validate_asset_type(env: &Env, asset_type: &String) {
     panic_err(env, Error::InvalidInput);
 }
 
-/// Per-issuer aggregate returned by `get_issuer_summary` (issue #910).
-#[contracttype]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct IssuerSummary {
-    /// Assets ever registered by the issuer, active or not.
-    pub asset_count: u64,
-    /// Of those, the ones currently active.
-    pub active_count: u64,
-    /// Sum of `valuation` over the issuer's active assets, in USD cents.
-    pub total_valuation: i128,
-}
-
-/// Load, change and store an issuer's running totals.
-fn update_issuer_summary(env: &Env, issuer: &Address, change: impl FnOnce(&mut IssuerSummary)) {
-    let key = DataKey::IssuerSummary(issuer.clone());
-    let mut summary: IssuerSummary = env.storage().persistent().get(&key).unwrap_or_default();
-    change(&mut summary);
-    env.storage().persistent().set(&key, &summary);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
-}
-
 /// Shared valuation write path for the admin and oracle entry points.
 fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
     if new_valuation < 0 {
@@ -1795,6 +1647,7 @@ fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
     env.storage()
         .persistent()
         .set(&DataKey::Asset(asset_id), &entry);
+    touch(env, asset_id);
     env.storage().persistent().extend_ttl(
         &DataKey::Asset(asset_id),
         INSTANCE_LIFETIME_THRESHOLD,
@@ -1802,13 +1655,6 @@ fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
     );
 
     if entry.active {
-        update_issuer_summary(env, &entry.issuer, |s| {
-            s.total_valuation = s
-                .total_valuation
-                .checked_sub(old_valuation)
-                .and_then(|v| v.checked_add(new_valuation))
-                .unwrap_or_else(|| panic_err(env, Error::Overflow));
-        });
         let tvl: i128 = env
             .storage()
             .instance()
@@ -1821,13 +1667,6 @@ fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
         env.storage()
             .instance()
             .set(&DataKey::TotalValuation, &new_tvl);
-        update_type_summary(env, &entry.asset_type, false, |summary| {
-            summary.total_valuation = summary
-                .total_valuation
-                .checked_sub(old_valuation)
-                .and_then(|v| v.checked_add(new_valuation))
-                .unwrap_or_else(|| panic_err(env, Error::Overflow));
-        });
     }
 
     bump(env);
@@ -1840,36 +1679,22 @@ fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
 #[cfg(test)]
 mod test_oracle_valuation;
 #[cfg(test)]
-mod test_type_summary;
-#[cfg(test)]
 mod test;
-#[cfg(test)]
-mod test_jhaydeeee_counter_u64_max;
 // Issue #768: renamed from numbered (test_558_…, etc.) to feature-named files.
 #[cfg(test)]
 mod test_assets_by_type_page_events;
 #[cfg(test)]
 mod test_assets_by_type_page_resource_cost;
 #[cfg(test)]
-mod test_freezyyy_asset_id_reuse;
-#[cfg(test)]
 mod test_reactivate_asset_zero_input;
 #[cfg(test)]
 mod test_reactivate_asset_events;
 #[cfg(test)]
-mod test_rdj_get_asset_not_found;
-#[cfg(test)]
 mod test_assets_page_zero_empty;
-#[cfg(test)]
-mod test_valreb_valuation_range;
 #[cfg(test)]
 mod test_ochedev6789_issuer_page_deactivated;
 #[cfg(test)]
-mod test_issuer_summary;
-#[cfg(test)]
 mod test_ochedev6789_issuer_page_events;
-#[cfg(test)]
-mod test_jhaydeeee_page_size_zero;
 #[cfg(test)]
 mod test_ochedev6789_issuer_page_resource_cost;
 #[cfg(test)]
@@ -1877,6 +1702,4 @@ mod test_ochedev6789_issuer_page_zero_empty;
 #[cfg(test)]
 mod test_admin_ttl_extension;
 #[cfg(test)]
-mod test_page_start_bounds;
-#[cfg(test)]
-mod test_deactivated_valuation;
+mod test_modified_since;

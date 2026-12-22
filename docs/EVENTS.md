@@ -36,6 +36,8 @@ topic (the event name symbol) from the tables below.
 | `unpause` | `(unpause!,)` | `admin: Address` |
 | `set_guardian` | `(guardian!,)` | `guardian: Option<Address>` |
 | `update_valuation` | `(valuation!,)` | `(old_valuation, new_valuation): (i128, i128)` |
+| `override_valuation` | `(valovrd!,)` | `(old_valuation, new_valuation): (i128, i128)` |
+| `set_valuation_cooldown` | `(valcool!,)` | `(old_ledgers, new_ledgers): (u32, u32)` |
 | `set_compliance` | `(setcomp!,)` | `(old_compliance, new_compliance): (Address, Address)` |
 | `propose_admin` | `(proposed!, admin)` | `new_admin: Address` |
 | `cancel_admin_proposal` | `(cancelled!, admin)` | `()` |
