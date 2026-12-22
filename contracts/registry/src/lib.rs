@@ -1536,6 +1536,8 @@ fn apply_valuation(env: &Env, asset_id: u64, new_valuation: i128) {
 mod test_oracle_valuation;
 #[cfg(test)]
 mod test;
+#[cfg(test)]
+mod test_jhaydeeee_counter_u64_max;
 // Issue #768: renamed from numbered (test_558_…, etc.) to feature-named files.
 #[cfg(test)]
 mod test_assets_by_type_page_events;
@@ -1557,6 +1559,8 @@ mod test_valreb_valuation_range;
 mod test_ochedev6789_issuer_page_deactivated;
 #[cfg(test)]
 mod test_ochedev6789_issuer_page_events;
+#[cfg(test)]
+mod test_jhaydeeee_page_size_zero;
 #[cfg(test)]
 mod test_ochedev6789_issuer_page_resource_cost;
 #[cfg(test)]
