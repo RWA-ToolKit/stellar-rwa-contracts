@@ -9,6 +9,9 @@ This directory contains fuzz targets for the RWA contracts. The targets focus on
 - Asset-token `transfer_batch` summed-amount arithmetic and per-recipient
   compliance gating, with edge-case amounts (issue #493:
   `asset_token_transfer_batch`)
+- The real asset-token and compliance contracts driven together through random
+  KYC, jurisdiction, ledger and token operations, checked against an
+  independent model (issue #846: `asset_token_compliance`)
 
 ## Lockfile
 
@@ -34,6 +37,7 @@ fuzz/
     compliance_jurisdiction_race.rs   # jurisdiction block + KYC approval interactions
     compliance_is_allowed.rs          # is_allowed with all reachable state combinations
     asset_token_transfer_batch.rs     # transfer_batch with edge-case amounts and compliance gating
+    asset_token_compliance.rs         # both real contracts together vs an independent model
 ```
 
 The targets run as ordinary Rust binaries (`fn main`) using the `arbitrary`
@@ -113,18 +117,17 @@ Available `<target>` names:
 | `compliance_jurisdiction_race`  | Block/unblock vs approve/suspend interaction; list invariants |
 | `compliance_is_allowed`         | All branches of `is_allowed` including holding period |
 | `asset_token_transfer_batch`    | `transfer_batch` amount checks, balance conservation, compliance gates, self-transfers |
+| `asset_token_compliance`        | Token operations vs KYC changes on both real contracts: no success for a denied party, no wrong rejection, failed calls change nothing |
 
 Minimum recommended CI runtime: **10 minutes per target** (`-max_total_time=600`).
 
 ### CI smoke tests (issue #706)
 
-The CI workflow builds and runs every deterministic fuzz binary registered in
-`fuzz/Cargo.toml`: `compliance_batch_allowlist`, `compliance_expiry`,
-`compliance_jurisdiction_race`, `compliance_is_allowed`, and
-`asset_token_transfer_batch`. Each run is capped at 120 seconds so a stuck
-harness fails CI rather than running indefinitely. These short deterministic
-runs check that the harnesses compile and execute; they are not a replacement
-for longer fuzzing campaigns.
+The `fuzz-smoke` CI job runs `asset_token_compliance` with its default seed,
+capped at 10 minutes so a stuck harness fails CI rather than running
+indefinitely. `cargo test --workspace` only compiles the other targets; run
+them locally as shown above. A short deterministic run is not a replacement for
+a longer fuzzing campaign.
 
 ### Asset-token transfer_batch target (issue #493)
 
@@ -138,6 +141,29 @@ cd fuzz
 cargo run --bin asset_token_transfer_batch           # default seed
 cargo run --bin asset_token_transfer_batch -- 12345  # reproduce a specific seed
 ```
+
+### Asset-token + compliance target (issue #846)
+
+Runs sequences of up to 48 operations against the real contracts and compares
+every result, balance, allowance, the supply and each address's eligibility
+with a model that re-implements the rules. Use `--profile fuzz`, which is much
+faster than the default. `--release` does not work here: it aborts on panic,
+while a rejected contract call unwinds.
+
+```bash
+cd fuzz
+cargo run --profile fuzz --bin asset_token_compliance              # default seed, 500 cases
+cargo run --profile fuzz --bin asset_token_compliance -- 12345     # another seed
+cargo run --profile fuzz --bin asset_token_compliance -- 1 100000  # seed and number of cases
+```
+
+A failure prints the seed, the case number and the operations. A run of 500
+cases or more also fails if some token operation never succeeded or was never
+denied for each reason, so a run that stops testing anything is noticed.
+
+Soroban transactions are atomic, so a suspension cannot land between a
+transfer's two compliance checks. The target explores orderings between calls.
+Jurisdiction caps, frozen balances and entry archival are not modelled.
 
 ### Dividend arithmetic target (issue #378)
 
@@ -192,3 +218,4 @@ If the fuzzer discovers a crash or invariant violation:
 | `compliance_jurisdiction_race` | compliance | blocked jur always denies; blocked list <-> flag consistency |
 | `compliance_is_allowed`        | compliance | correct boolean for all status x expiry x block x hold-period combinations |
 | `asset_token_transfer_batch`   | asset-token | success implies positive amounts, compliant recipients, unpaused token; total supply conserved; no negative balances; self-transfer batches are no-ops |
+| `asset_token_compliance`       | asset-token + compliance | success implies every checked party is eligible; permitted calls succeed; failed calls change nothing; supply equals the sum of balances; `is_allowed`, `eligibility_of` and `check_eligibility` match the model |

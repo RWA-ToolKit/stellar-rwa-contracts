@@ -52,6 +52,27 @@ any caller — no auth gate, no privileged check:
 | `record_acquisition` | `("acquired", holder)` | `ledger: u64` | Only emitted on first acquisition; idempotent. |
 | `prune_expired` | `("expired", address)` | `expires_at: u32` | One event per pruned address. |
 
+### Batch semantics (compliance `add_to_allowlist_batch`)
+
+Issue #841. The batch is all-or-nothing, not best-effort:
+
+- Entries are processed in input order. An invalid entry (an `expires_at` that
+  is already past, or a malformed jurisdiction) panics with the same error the
+  single-address path raises. Soroban rolls back every storage write and event
+  from that invocation, so no entry in the batch is admitted, including valid
+  entries that came before the bad one. The call does not skip entries and does
+  not return per-entry results, so callers learn the failing entry only from the
+  error.
+- A duplicate address is not an error. It occupies one allowlist slot and the
+  last entry for it wins. Each entry still publishes its own `approved` event in
+  input order; the `prev_*` fields of the second event describe the first entry
+  from the same batch, not the state before the call.
+- An empty `entries` vector is a no-op.
+
+Covered by `test_add_to_allowlist_batch_partial_failure_reverts_whole_batch`,
+`test_add_to_allowlist_batch_duplicate_address_last_write_wins`, and
+`test_add_to_allowlist_batch_malformed_and_duplicate_admits_nothing`.
+
 ## compliance (`contracts/compliance`)
 
 | Function | Required role | Failure mode when called by the wrong address |
@@ -100,6 +121,7 @@ any caller — no auth gate, no privileged check:
 | `create_distribution_snapshot` | Admin (or the asset token's admin, as `create_distribution`) | `Error::Unauthorized` (#3); the asset token's `SnapshotNotFound` (#16) for an unknown snapshot |
 | `claim` | Self (the `holder` address) | `require_auth` failure if `holder` did not authorize; separately reverts with `Error::AlreadyClaimed` (#7) / `Error::NothingToClaim` (#6) on business-rule failure |
 | `withdraw_unclaimed` | Admin | `Error::Unauthorized` (#3); `Error::DistributionTooYoung` (#16) before the requested minimum age; `Error::DeadlineNotReached` (#14) before a configured claim deadline; `Error::NothingToClaim` (#6) if no withdrawable balance remains |
+| `reclaim_unclaimed` | Admin | `Error::Unauthorized` (#3); `Error::DistributionNotFound` (#4); `Error::NoDeadline` (#15) if the distribution has no deadline; `Error::DeadlineNotReached` (#14) until the deadline has passed; `Error::NothingToClaim` (#6) if already completed or nothing remains. Sends the whole remaining balance to the admin with no second approval; see the known trust assumption in [SECURITY.md](../SECURITY.md#known-trust-assumptions) (issue #842) |
 | `propose_admin` | Admin | `Error::Unauthorized` (#3) |
 | `cancel_admin_proposal` | Admin | `Error::Unauthorized` (#3); `Error::NoPendingAdmin` (#12) if no proposal |
 | `accept_admin` | Pending admin (self) | `Error::Unauthorized` (#3) if not the proposed successor; `Error::NoPendingAdmin` (#12) if no proposal |

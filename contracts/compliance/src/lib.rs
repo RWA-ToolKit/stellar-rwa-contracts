@@ -139,6 +139,8 @@ const ALLOWLIST_PAGE_SIZE: u32 = 200;
 /// value greater than this get back exactly this many entries (or fewer, on
 /// the final partial page).
 pub const MAX_ALLOWLIST_PAGE_SIZE: u32 = 200;
+/// Maximum number of blocked jurisdictions returned by one page query.
+pub const MAX_BLOCKED_JURISDICTIONS_PAGE_SIZE: u32 = 200;
 
 /// Maximum number of addresses `get_allowlist` will return in a single call
 /// (issue #676). Above this size the unbounded full-list read risks exceeding
@@ -1132,6 +1134,26 @@ impl ComplianceContract {
         blocked_list(&env)
     }
 
+    /// Return a bounded page of blocked jurisdictions in insertion order.
+    /// `offset` is zero-based; `limit` is silently clamped to
+    /// [`MAX_BLOCKED_JURISDICTIONS_PAGE_SIZE`].
+    pub fn get_blocked_jurisdictions_page(env: Env, offset: u32, limit: u32) -> Vec<String> {
+        let limit = if limit == 0 || limit > MAX_BLOCKED_JURISDICTIONS_PAGE_SIZE {
+            MAX_BLOCKED_JURISDICTIONS_PAGE_SIZE
+        } else {
+            limit
+        };
+        let all = blocked_list(&env);
+        let mut result = Vec::new(&env);
+        for (index, jurisdiction) in all.iter().enumerate() {
+            let index = index as u32;
+            if index < offset { continue; }
+            if result.len() as u32 >= limit { break; }
+            result.push_back(jurisdiction);
+        }
+        result
+    }
+
     /// Prune expired records from the allowlist. Admin only (issue #21).
     ///
     /// Removes expired entries from persistent storage and the allowlist page
@@ -1305,9 +1327,13 @@ impl ComplianceContract {
     /// - [`Error::Unauthorized`] — `admin` does not match the stored admin.
     ///
     /// # Events
-    /// Emits topic `("proposed", admin)` with data `new_admin`.
+    /// Emits topic `("proposed", admin)` with data `new_admin`. Also emits,
+    /// after it (issue #845): `("prop_new", admin)` with data `new_admin` when
+    /// there was no pending proposal, or `("prop_repl", admin)` with data
+    /// `(previous_pending, new_admin)` when this call replaces one.
     pub fn propose_admin(env: Env, admin: Address, new_admin: Address) {
         require_admin(&env, &admin);
+        let previous: Option<Address> = env.storage().instance().get(&DataKey::PendingAdmin);
         env.storage()
             .instance()
             .set(&DataKey::PendingAdmin, &new_admin);
@@ -1315,8 +1341,18 @@ impl ComplianceContract {
             .instance()
             .set(&DataKey::PendingAdminLedger, &env.ledger().sequence());
         bump_instance(&env);
-        env.events()
-            .publish((symbol_short!("proposed"), admin), new_admin);
+        env.events().publish(
+            (symbol_short!("proposed"), admin.clone()),
+            new_admin.clone(),
+        );
+        match previous {
+            None => env
+                .events()
+                .publish((symbol_short!("prop_new"), admin), new_admin),
+            Some(prev) => env
+                .events()
+                .publish((symbol_short!("prop_repl"), admin), (prev, new_admin)),
+        }
     }
 
     /// Cancel a pending admin proposal.
@@ -1731,3 +1767,5 @@ mod test_ttl_audit {
 mod test;
 #[cfg(test)]
 mod test_check_transfer;
+#[cfg(test)]
+mod test_admin_proposal_events;

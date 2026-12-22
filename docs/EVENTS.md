@@ -32,12 +32,16 @@ topic (the event name symbol) from the tables below.
 | `burn` | `(burn!, from)` | `amount: i128` |
 | `approve` | `(approve!, from, spender)` | `(amount, expiration_ledger): (i128, u64)` |
 | `transfer_from` | `(transfer!, from, to)` | `(amount, new_from_bal, new_to_bal)` |
-| `pause` | `(pause!,)` | `caller: Address` |
+| `pause` | `(pause!, role)`, `role` is the symbol `admin` or `guardian` | `caller: Address` |
 | `unpause` | `(unpause!,)` | `admin: Address` |
 | `set_guardian` | `(guardian!,)` | `guardian: Option<Address>` |
 | `update_valuation` | `(valuation!,)` | `(old_valuation, new_valuation): (i128, i128)` |
+| `override_valuation` | `(valovrd!,)` | `(old_valuation, new_valuation): (i128, i128)` |
+| `set_valuation_cooldown` | `(valcool!,)` | `(old_ledgers, new_ledgers): (u32, u32)` |
 | `set_compliance` | `(setcomp!,)` | `(old_compliance, new_compliance): (Address, Address)` |
 | `propose_admin` | `(proposed!, admin)` | `new_admin: Address` |
+| `propose_admin` (no pending proposal) | `(prop_new!, admin)` | `new_admin: Address` |
+| `propose_admin` (replaces a pending proposal) | `(prop_repl!, admin)` | `(previous_admin, new_admin): (Address, Address)` |
 | `cancel_admin_proposal` | `(cancelled!, admin)` | `()` |
 | `accept_admin` | `(set_admin!, old_admin)` | `new_admin: Address` |
 
@@ -48,6 +52,12 @@ Notes:
 - Self-transfers (including batch entries) emit the same `transfer` shape with
   `new_from_bal == new_to_bal == from_bal`.
 - `approve` emits an event even when `amount == 0` (allowance clearing).
+- `pause` names the role that triggered it in its second topic (issue #844,
+  asset-token `VERSION` 2). If one address is both admin and guardian, `admin`
+  is reported. The first topic and the data are unchanged, so matching on the
+  event name keeps working. An RPC `getEvents` filter that lists only the
+  `pause` topic matches events with exactly one topic: extend it with `*` or
+  `**`. `unpause` has no role topic because only the admin can call it.
 
 ## compliance (`contracts/compliance/src/lib.rs`)
 
@@ -65,10 +75,13 @@ Notes:
 | `unblock_jurisdiction` | `(unblkjur!,)` | `jurisdiction: String` |
 | `prune_expired` | `(expired!, address)` | `expires_at: u64` |
 | `propose_admin` | `(proposed!, admin)` | `new_admin: Address` |
+| `propose_admin` (no pending proposal) | `(prop_new!, admin)` | `new_admin: Address` |
+| `propose_admin` (replaces a pending proposal) | `(prop_repl!, admin)` | `(previous_admin, new_admin): (Address, Address)` |
 | `cancel_admin_proposal` | `(cancelled!, admin)` | `()` |
 | `accept_admin` | `(set_admin!, old_admin)` | `new_admin: Address` |
 | `set_min_holding_period` | `(minhld!, holder)` | `min_ledgers: u64` |
 | `record_acquisition` | `(acquired!, holder)` | `ledger: u64` |
+| `set_jurisdiction_holding_period` | `(jurhld!, jurisdiction)` | `min_ledgers: u64` |
 
 Notes:
 
@@ -77,6 +90,10 @@ Notes:
   it as a transition notification, not proof of deletion; use `prune_expired`
   to observe removal.
 - `hldfail` is emitted when the minimum holding period is still active.
+- A rejected token transfer or mint leaves **no** event behind, not even the
+  `expired` or `hldfail` its `is_allowed` check published: the whole
+  transaction is rolled back. Do not wait for an event to learn why a transfer
+  was refused; read `asset-token.check_eligibility` instead (issue #849).
 - `approved` carries the previous jurisdiction/expiry and a `was_suspended`
   flag so indexers can reconstruct re-approvals without a prior state read.
 - An `expires_at` of `0` is the never-expires sentinel.
@@ -114,7 +131,10 @@ Notes:
 | `update_valuation` | `(valuation!, asset_id)` | `(old_valuation, new_valuation): (i128, i128)` |
 | `update_valuations_batch` | `(valuation!, asset_id)` per entry | `(old_valuation, new_valuation)` per entry |
 | `reactivate_asset` | `(reactvate!,)` | `asset_id: u64` |
+| `backfill_type_summary` | `(typesum!, asset_type)` | `(asset_count, active_count, total_valuation): (u64, u64, i128)` |
 | `propose_admin` | `(proposed!, admin)` | `new_admin: Address` |
+| `propose_admin` (no pending proposal) | `(prop_new!, admin)` | `new_admin: Address` |
+| `propose_admin` (replaces a pending proposal) | `(prop_repl!, admin)` | `(previous_admin, new_admin): (Address, Address)` |
 | `cancel_admin_proposal` | `(cancelled!, admin)` | `()` |
 | `accept_admin` | `(set_admin!, old_admin)` | `new_admin: Address` |
 | `transfer_issuer` | `(issuer!, asset_id)` | `(old_issuer, new_issuer): (Address, Address)` |
@@ -134,6 +154,12 @@ The same admin-handover event trio (`proposed`, `cancelled`, `set_admin`) is
 used by all four contracts. To disambiguate, always include the emitting
 contract id in your index key. Likewise, `init` is emitted once per contract
 by `initialize`.
+
+`prop_new` and `prop_repl` (issue #845) are additive. They follow the `proposed`
+event in the same call and are emitted by `asset-token`, `compliance` and
+`registry`; `dividend` does not emit them yet. A `prop_repl` marks a proposal
+that replaced a pending one, with the previous nominee in the data, so monitors
+can count replacements. Existing consumers of `proposed` are unaffected.
 
 When adding or changing an event, update this document and the corresponding
 event tests in the same PR, and note the change in `CHANGELOG.md` if contract

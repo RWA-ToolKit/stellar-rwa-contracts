@@ -1,5 +1,9 @@
 # Compliance Contract
 
+**Who should read this:** Integrators checking whether an address may hold or
+transfer an asset, compliance operators managing allowlist and jurisdiction
+records, and auditors reviewing authorization, expiry, and enforcement rules.
+
 The compliance contract is the **core differentiator** of the RWA Toolkit. It
 maintains the KYC allowlist and jurisdiction rules that decide who may hold or
 transfer a tokenized asset. The asset-token contract calls
@@ -127,8 +131,17 @@ Errors: `RecordNotFound (#3)`, `Unauthorized (#5)`.
 
 ### `is_allowed(address) -> bool`
 The gate used by the asset token. Returns `true` **iff** the address has a
-record that is `Approved`, not expired, and whose jurisdiction is not blocked.
-Never panics.
+record that is `Approved`, not expired, whose jurisdiction is not blocked, and
+whose minimum holding period, if any, has elapsed. Never panics.
+
+### `eligibility_of(address) -> Eligibility`
+Why `is_allowed` returns what it does: `Allowed`, or the first failing rule
+(`NotRegistered`, `Suspended`, `KycExpired`, `JurisdictionBlocked`,
+`HoldingPeriodActive`, `NotApproved`). Both functions share one evaluation, so
+they always agree. `status_of` is not enough for this, because it returns the
+stored status: an expired or blocked holder still reads `Approved`. The numeric
+values are listed in
+[asset-token.md](asset-token.md#why-was-a-transfer-rejected-issue-849).
 
 ### `get_record(address) -> Option<KycRecord>`
 Raw record, or `None`.
@@ -167,8 +180,31 @@ ever had an approved address was invisible that way. This reads the
 contract's authoritative blocked set directly, so that inference workaround
 is no longer needed.
 
+### `get_compliance_summary() -> ComplianceSummary`
+Program-health snapshot in one call (issue #917): `allowlist_count` (same as
+`get_allowlist_count`, suspended addresses included), `suspended_count`,
+`allowed_count` (`allowlist_count - suspended_count`) and
+`blocked_jurisdiction_count`. Every figure is a stored counter or list length,
+so the cost does not grow with the allowlist. Records past `expires_at` stay in
+`allowlist_count` and `allowed_count` until `prune_expired` removes them.
+Public; no events.
+
 ### `get_admin() -> Address`
 The configured admin. Errors: `NotInitialized (#2)`.
+
+### `is_initialized() -> bool`
+Whether `initialize` has run (issue #912), so deployment tooling can check
+state without calling a privileged function and catching `NotInitialized`.
+The same view exists on asset-token and registry. Public; no events.
+
+### `bulk_status_of(addresses: Vec<Address>) -> Vec<Option<ComplianceStatus>>`
+`status_of` for up to `MAX_BULK_STATUS` (50) addresses in one call (issue
+#911), e.g. to screen holders before a distribution. One result per input, in
+input order, duplicates included; `None` means never seen. Like `status_of`
+it returns the **stored** status and does not apply expiry, jurisdiction
+blocks or holding periods: use `is_allowed` for the transfer decision. More
+than 50 addresses fails with `BatchTooLarge (#12)`; a full batch reads 51
+ledger entries, inside the 100-entry footprint limit. Public; no events.
 
 ### `propose_admin(admin, new_admin)` / `accept_admin(new_admin)` / `cancel_admin_proposal(admin)`
 Two-step admin handover: the **current** admin proposes a successor, and the
@@ -193,6 +229,21 @@ Return the minimum holding period (ledgers) for `holder`, or `None`.
 
 ### `get_first_acquired_ledger(holder) -> Option<u64>`
 Return the first-acquisition ledger for `holder`, or `None`.
+
+### `set_jurisdiction_holding_period(admin, jurisdiction, min_ledgers: u64)`
+Set or clear (`0`) a minimum holding period for every holder whose KYC record
+is in `jurisdiction` (issue #907), e.g. different lock-ups for Reg D and Reg S
+investors. The code is normalized like `block_jurisdiction`. A holder's own
+`set_min_holding_period` value always takes precedence, shorter or longer.
+Emits `jurhld` with `(jurisdiction, min_ledgers)`. Admin only.
+Errors: `Unauthorized`, `NotInitialized`, `InvalidJurisdiction`.
+
+### `get_jurisdiction_holding_period(jurisdiction) -> Option<u64>`
+The period configured for a jurisdiction, or `None`.
+
+### `get_effective_holding_period(holder) -> Option<u64>`
+The period `is_allowed` enforces for `holder`: their own period if set,
+otherwise their KYC jurisdiction's, otherwise `None`.
 
 ## Minimum holding period (issue #454)
 
@@ -236,9 +287,10 @@ schedules, and anti-flip mechanisms for regulated distributions.
    one node and rejected on another. Boundary behaviour is covered by
    `test_holding_period_boundary_exact` in `contracts/compliance/src/test.rs`.
 
-> **Burning tokens** is not affected by compliance checks: the asset-token
-> contract's `burn` function does not call `is_allowed`, so a locked-up holder
-> can still burn their own tokens even inside the holding period.
+> **Burning tokens** is subject to the same compliance gate as transfers: the
+> asset-token contract calls `is_allowed` for the holder before burning. A
+> suspended, expired, blocked, or still-locked holder must be reinstated or
+> reach eligibility before they can burn their own tokens.
 
 ### New functions
 
@@ -357,10 +409,12 @@ the `FirstAcquiredLedger` entry, so:
 - A suspended address fails `is_allowed` on condition 1 before the hold check
   is reached, so no `hldfail` event is emitted during suspension.
 
-### Burning is unaffected
+### Burning follows compliance
 
-The asset-token `burn` function does not call `is_allowed`, so a holder
-can always burn their own tokens even inside the lock-up window.
+The asset-token `burn` function calls `is_allowed` for the holder. Burning is
+therefore rejected for suspended, expired, blocked, or holding-period-locked
+addresses, just like a transfer from that address. The holder must first be
+approved and eligible under the active compliance contract.
 
 ### Events added
 

@@ -45,6 +45,7 @@ mod test_guardian_scope;
 #[contractclient(name = "ComplianceClient")]
 pub trait ComplianceInterface {
     fn is_allowed(env: Env, address: Address) -> bool;
+    fn check_transfer(env: Env, from: Address, to: Address) -> (bool, bool, bool);
     fn get_allowlist(env: Env) -> Vec<Address>;
     fn get_jurisdiction(env: Env, address: Address) -> Option<String>;
     fn get_jurisdiction_cap(env: Env, jurisdiction: String) -> Option<u32>;
@@ -359,10 +360,12 @@ impl AssetTokenContract {
         if meta.paused {
             panic_err(&env, Error::Paused);
         }
-        if !Self::compliant(&env, &meta.compliance_contract, &from) {
+        let (from_allowed, to_allowed, same_jurisdiction) =
+            Self::check_transfer(&env, &meta.compliance_contract, &from, &to);
+        if !from_allowed {
             panic_err(&env, Error::SenderNotCompliant);
         }
-        if !Self::compliant(&env, &meta.compliance_contract, &to) {
+        if !to_allowed {
             panic_err(&env, Error::RecipientNotCompliant);
         }
         let from_bal = Self::balance(env.clone(), from.clone());
@@ -377,17 +380,14 @@ impl AssetTokenContract {
         // A jurisdiction cap only constrains an *increase* in a jurisdiction's
         // aggregate holdings. Intra-jurisdiction transfers (and self-transfers)
         // leave that aggregate unchanged, so they are exempt.
-        if from != to {
-            let compliance_client = ComplianceClient::new(&env, &meta.compliance_contract);
-            if compliance_client.get_jurisdiction(&from) != compliance_client.get_jurisdiction(&to) {
-                Self::enforce_jurisdiction_cap(
-                    &env,
-                    &meta.compliance_contract,
-                    &to,
-                    amount,
-                    meta.total_supply,
-                );
-            }
+        if from != to && !same_jurisdiction {
+            Self::enforce_jurisdiction_cap(
+                &env,
+                &meta.compliance_contract,
+                &to,
+                amount,
+                meta.total_supply,
+            );
         }
         // A self-transfer is a no-op: reading `to_bal` and writing it back after
         // the `from` write would otherwise overwrite the debit and inflate the
@@ -826,11 +826,32 @@ impl AssetTokenContract {
     /// # Events
     /// None.
     pub fn allowance(env: Env, from: Address, spender: Address) -> i128 {
-        let key = DataKey::Allowance(from, spender);
-        match env.storage().temporary().get::<_, AllowanceValue>(&key) {
-            Some(v) if v.expiration_ledger >= env.ledger().sequence() => v.amount,
-            _ => 0,
+        let value = Self::allowance_value(&env, &from, &spender);
+        if value.expiration_ledger >= env.ledger().sequence() {
+            value.amount
+        } else {
+            0
         }
+    }
+
+    /// Load an allowance record using the same zero-value default everywhere
+    /// it is consumed. Expiry is interpreted by the public read and spending
+    /// paths, keeping SEP-41 boundary behavior in one place.
+    fn allowance_value(env: &Env, from: &Address, spender: &Address) -> AllowanceValue {
+        let key = DataKey::Allowance(from.clone(), spender.clone());
+        env.storage().temporary().get(&key).unwrap_or(AllowanceValue {
+            amount: 0,
+            expiration_ledger: 0,
+        })
+    }
+
+    fn check_transfer(
+        env: &Env,
+        compliance: &Address,
+        from: &Address,
+        to: &Address,
+    ) -> (bool, bool, bool) {
+        ComplianceClient::new(env, compliance).check_transfer(from, to)
     }
 
     /// Move `amount` from `from` to `to` using a prior [`Self::approve`].
@@ -871,14 +892,15 @@ impl AssetTokenContract {
         if meta.paused {
             panic_err(&env, Error::Paused);
         }
-        if !Self::compliant(&env, &meta.compliance_contract, &from) {
+        let (from_allowed, to_allowed, same_jurisdiction) =
+            Self::check_transfer(&env, &meta.compliance_contract, &from, &to);
+        if !from_allowed {
             panic_err(&env, Error::SenderNotCompliant);
         }
-        if !Self::compliant(&env, &meta.compliance_contract, &to) {
+        if !to_allowed {
             panic_err(&env, Error::RecipientNotCompliant);
         }
-        let compliance_client = ComplianceClient::new(&env, &meta.compliance_contract);
-        if compliance_client.get_jurisdiction(&from) != compliance_client.get_jurisdiction(&to) {
+        if !same_jurisdiction {
             Self::enforce_jurisdiction_cap(
                 &env,
                 &meta.compliance_contract,
@@ -888,14 +910,7 @@ impl AssetTokenContract {
             );
         }
         let key = DataKey::Allowance(from.clone(), spender.clone());
-        let current = env
-            .storage()
-            .temporary()
-            .get::<_, AllowanceValue>(&key)
-            .unwrap_or(AllowanceValue {
-                amount: 0,
-                expiration_ledger: 0,
-            });
+        let current = Self::allowance_value(&env, &from, &spender);
         if current.expiration_ledger < env.ledger().sequence() || current.amount < amount {
             panic_err(&env, Error::InsufficientAllowance);
         }
