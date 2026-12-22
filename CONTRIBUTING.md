@@ -98,6 +98,17 @@ cargo test
 cargo test -p compliance
 ```
 
+### Test file naming
+
+For a new, issue-specific regression test file, prefer
+`test_<issue-number>_<behavior>.rs` (for example,
+`test_558_get_assets_by_type_page_events.rs`). Put general tests that do not
+need a separate file in the contract's existing `test.rs` or focused test
+module. Contributor-handle prefixes in older files are historical; do not
+rename them, and do not add a new author prefix when an issue number or
+behavior-based name is available. Keep the test function name explicit about
+the invariant or failure being checked.
+
 ## Pre-PR checks
 
 Run the core local checks before opening a pull request:
@@ -315,13 +326,12 @@ will pass without a `CHANGELOG.md` entry.
   user-visible behaviour change — new function, changed error, altered
   validation — needs a real entry, not the label.
 - Reviewers may ask you to remove the label and add an entry instead.
-======
-
-<<<<<<< SEARCH
-Refactor / docs-only PR (no contract source change — CI skip):
-=======
-Refactor / docs-only PR (no contract source change — CI skip; if the PR still
-touches `contracts/**`, add the `skip-changelog` label):
+For a behavior fix, name the regression test file and test function in the
+changelog bullet when one was added or updated. If a behavior change needs no
+new regression test, state the reason in the PR description. Documentation-only
+changes should say that no behavioral test was added; do not invent a test
+reference. The changelog CI check verifies the entry is present but does not
+currently validate test-file references automatically.
 
 Add your entry under the `## [Unreleased]` heading, in the appropriate
 subsection (`Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`),
