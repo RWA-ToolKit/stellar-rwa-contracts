@@ -35,6 +35,28 @@ Its tests run against a stub CLI: `bash scripts/tests/onboard_asset_test.sh`.
 
 No mainnet contract ids have been published in this repository.
 
+## Soroban protocol compatibility
+
+All four contracts depend on Soroban SDK 26. Stellar's Soroban versioning
+tracks the SDK/environment major with the protocol major; this source release
+therefore sets protocol 26 as its minimum compatibility floor. See the
+[Soroban versioning model](https://github.com/stellar/stellar-core/blob/master/docs/versioning-soroban.md).
+This is a build compatibility floor, not a claim that every listed deployment
+has been re-tested on every later protocol.
+
+| Contract | Soroban SDK | Minimum protocol | Deployment verification |
+|---|---:|---:|---|
+| compliance | 26 | 26 | Rebuild the recorded commit and verify its WASM hash. |
+| registry | 26 | 26 | Rebuild the recorded commit and verify its WASM hash. |
+| dividend | 26 | 26 | Rebuild the recorded commit and verify its WASM hash. |
+| asset-token | 26 | 26 | Rebuild the recorded commit and verify its WASM hash. |
+
+Before a network protocol upgrade is adopted, review Stellar's upgrade guide
+and relevant CAPs for host-function, resource-cost, and storage/TTL changes;
+upgrade Soroban SDK deliberately, run the contract suite and release Wasm
+build, then record the reviewed protocol and source commit here. Until that
+review is complete, treat later protocols as unverified for this release.
+
 ## Verifying a deployment
 
 To confirm that a deployed contract matches a given commit of this repository,
