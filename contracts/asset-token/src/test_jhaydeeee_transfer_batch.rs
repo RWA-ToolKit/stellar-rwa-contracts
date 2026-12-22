@@ -182,3 +182,34 @@ fn test_transfer_batch_caller_cannot_spend_others_balance() {
     assert_eq!(c.token.balance(&c.admin), 1_000);
     assert_eq!(c.token.balance(&bob), 0);
 }
+
+// ---- issue #838: explicit batch size cap ----
+
+/// A batch larger than `MAX_BATCH_SIZE` is rejected up front with
+/// `BatchTooLarge`, before any balance is touched.
+#[test]
+fn test_transfer_batch_rejects_oversized_batch() {
+    let c = ctx(1_000_000);
+    let bob = approved(&c);
+    let mut batch: Vec<(Address, i128)> = Vec::new(&c.env);
+    for _ in 0..(MAX_BATCH_SIZE + 1) {
+        batch.push_back((bob.clone(), 1));
+    }
+    let res = c.token.try_transfer_batch(&c.admin, &batch);
+    assert_eq!(res, Err(Ok(Error::BatchTooLarge)));
+    assert_eq!(c.token.balance(&c.admin), 1_000_000);
+    assert_eq!(c.token.balance(&bob), 0);
+}
+
+/// A batch of exactly `MAX_BATCH_SIZE` entries is accepted.
+#[test]
+fn test_transfer_batch_accepts_batch_at_max_size() {
+    let c = ctx(1_000_000);
+    let bob = approved(&c);
+    let mut batch: Vec<(Address, i128)> = Vec::new(&c.env);
+    for _ in 0..MAX_BATCH_SIZE {
+        batch.push_back((bob.clone(), 1));
+    }
+    c.token.transfer_batch(&c.admin, &batch);
+    assert_eq!(c.token.balance(&bob), MAX_BATCH_SIZE as i128);
+}
