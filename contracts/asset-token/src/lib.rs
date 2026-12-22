@@ -197,7 +197,7 @@ mod test_jhaydeeee_transfer_batch;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[contract]
 pub struct AssetTokenContract;
@@ -222,6 +222,24 @@ impl AssetTokenContract {
     /// None.
     pub fn version(_env: Env) -> u32 {
         VERSION
+    }
+
+    /// Whether `initialize` has been called (issue #912).
+    ///
+    /// Lets deployment tooling check state directly instead of attempting a
+    /// privileged call and catching `Error::NotInitialized`. Reads only the
+    /// instance entry; does not extend any TTL.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn is_initialized(env: Env) -> bool {
+        env.storage().instance().has(&DataKey::Metadata)
     }
 
     /// Initialize the token, store metadata, and mint the full `total_supply`
@@ -1669,6 +1687,8 @@ mod test_freezyyy_supply_invariant;
 mod test_jurisdiction_cap;
 #[cfg(test)]
 mod test_makeem_approve;
+#[cfg(test)]
+mod test_is_initialized;
 #[cfg(test)]
 mod test_mint_batch;
 #[cfg(test)]

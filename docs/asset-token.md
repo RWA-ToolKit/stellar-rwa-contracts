@@ -69,6 +69,8 @@ distribution flow.
 - `initialize(admin, name, symbol, asset_type, total_supply, decimals, compliance_contract, asset_description, valuation)` —
   stores metadata and mints `total_supply` to `admin`. The admin must already be
   compliance-approved. Admin auth. Once only.
+- `is_initialized() -> bool` — whether `initialize` has run (issue #912); for
+  deployment tooling. Public, no events. Same view on compliance and registry.
 - `transfer(from, to, amount)` — `from` auth; not paused; both parties compliant;
   `from` has balance; moves tokens.
 - `transfer_batch(from, transfers: Vec<(Address, i128)>)` — the batch

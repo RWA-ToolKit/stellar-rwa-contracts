@@ -179,6 +179,20 @@ Public; no events.
 ### `get_admin() -> Address`
 The configured admin. Errors: `NotInitialized (#2)`.
 
+### `is_initialized() -> bool`
+Whether `initialize` has run (issue #912), so deployment tooling can check
+state without calling a privileged function and catching `NotInitialized`.
+The same view exists on asset-token and registry. Public; no events.
+
+### `bulk_status_of(addresses: Vec<Address>) -> Vec<Option<ComplianceStatus>>`
+`status_of` for up to `MAX_BULK_STATUS` (50) addresses in one call (issue
+#911), e.g. to screen holders before a distribution. One result per input, in
+input order, duplicates included; `None` means never seen. Like `status_of`
+it returns the **stored** status and does not apply expiry, jurisdiction
+blocks or holding periods: use `is_allowed` for the transfer decision. More
+than 50 addresses fails with `BatchTooLarge (#12)`; a full batch reads 51
+ledger entries, inside the 100-entry footprint limit. Public; no events.
+
 ### `propose_admin(admin, new_admin)` / `accept_admin(new_admin)` / `cancel_admin_proposal(admin)`
 Two-step admin handover: the **current** admin proposes a successor, and the
 role moves only when that successor calls `accept_admin` (proving it controls
