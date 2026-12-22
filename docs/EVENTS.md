@@ -75,6 +75,7 @@ Notes:
 | `accept_admin` | `(set_admin!, old_admin)` | `new_admin: Address` |
 | `set_min_holding_period` | `(minhld!, holder)` | `min_ledgers: u64` |
 | `record_acquisition` | `(acquired!, holder)` | `ledger: u64` |
+| `set_jurisdiction_holding_period` | `(jurhld!, jurisdiction)` | `min_ledgers: u64` |
 
 Notes:
 
@@ -124,6 +125,7 @@ Notes:
 | `update_valuation` | `(valuation!, asset_id)` | `(old_valuation, new_valuation): (i128, i128)` |
 | `update_valuations_batch` | `(valuation!, asset_id)` per entry | `(old_valuation, new_valuation)` per entry |
 | `reactivate_asset` | `(reactvate!,)` | `asset_id: u64` |
+| `backfill_type_summary` | `(typesum!, asset_type)` | `(asset_count, active_count, total_valuation): (u64, u64, i128)` |
 | `propose_admin` | `(proposed!, admin)` | `new_admin: Address` |
 | `cancel_admin_proposal` | `(cancelled!, admin)` | `()` |
 | `accept_admin` | `(set_admin!, old_admin)` | `new_admin: Address` |
