@@ -1,5 +1,9 @@
 # Asset Token — SEP-41 Conformance Audit
 
+**Who should read this:** Integrators implementing SEP-41 token calls, issuer
+operators managing token configuration and administrative controls, and
+auditors reviewing compliance gates, pause behavior, and interface deviations.
+
 This document tracks conformance of `contracts/asset-token/src/lib.rs` against
 the [SEP-41](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0041.md)
 fungible token interface, as required for the web app's allowance-reading
