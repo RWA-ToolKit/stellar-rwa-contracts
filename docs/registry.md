@@ -50,7 +50,9 @@ and reports total value locked (TVL).
 - `get_all_assets(start_id, limit) -> Vec<AssetEntry>` — returns ids
   `[start_id, start_id + limit)`, capped at the current counter and at
   `MAX_PAGE_SIZE` (50) regardless of the requested `limit`. Page through the
-  full registry by calling again with `start_id + <count returned>`. A small
+  full registry by calling again with `start_id + <count returned>`. Ids are
+  1-based, so a `start_id` above `asset_count()` returns empty without any asset
+  lookups. A small
   registry that fits in one page keeps working with a single call
   (`start_id = 1`, a large `limit`).
 - `deactivate_asset(admin, asset_id)` — admin auth; sets `active=false`;
@@ -60,9 +62,12 @@ and reports total value locked (TVL).
   restores the asset's valuation to `total_value_locked()`. No-op (no event)
   if the asset is already active. See [Deactivation is reversible](#deactivation-is-reversible).
 - `update_valuation(admin, asset_id, new_valuation)` — admin auth; updates
-  `AssetEntry.valuation`, adjusts TVL if the asset is `active`, and emits a
+  `AssetEntry.valuation`, adjusts TVL by the difference, and emits a
   `valuation` event (see Events below) so indexers observe the change without
-  polling. `InvalidValuation (#5)` if negative; `AssetNotFound (#4)`. This does
+  polling. `InvalidValuation (#5)` if negative; `AssetNotFound (#4)`;
+  `AssetDeactivated (#11)` if the asset is deactivated, see
+  [Valuation updates while deactivated](#valuation-updates-while-deactivated-issue-847).
+  This does
   **not** update the asset-token contract's `valuation`; the two are independent
   and must be updated separately (see `docs/valuation-convention.md`).
 - `total_value_locked() -> i128` — sum of `valuation` over active assets.
@@ -160,13 +165,25 @@ that issuer/type and is noted in the storage section below.
 `deactivate_asset` is intentionally **exclusive**: as soon as an asset is
 deactivated, its `valuation` is subtracted from `TotalValuation` in the same
 call, and it is excluded from every subsequent `total_value_locked()` read.
-It is never re-added implicitly — an asset must be re-registered (as a new
-id) to count again. This is the correct behavior for a headline TVL figure:
+It is never re-added implicitly: only `reactivate_asset` makes it count again.
+This is the correct behavior for a headline TVL figure:
 a deactivated asset (e.g. delisted, fraudulent, or redeemed) should not
 inflate the number shown on the landing page. The web app's TVL display
 reads `total_value_locked()` directly, so it reflects this automatically.
 Covered by `test_deactivate_excludes_from_tvl` and `test_tvl_sums_only_active`
 in `contracts/registry/src/test.rs`.
+
+### Valuation updates while deactivated (issue #847)
+
+`update_valuation` and `update_valuation_from_oracle` reject a deactivated asset
+with `AssetDeactivated (#11)`. The entry, TVL and event stream are unchanged.
+
+This keeps TVL consistent. `deactivate_asset` subtracts the stored valuation and
+`reactivate_asset` adds the stored valuation back, so the stored value must not
+change in between, and an update must never adjust a TVL that no longer includes
+the asset. To revalue a deactivated asset, reactivate it first and then update
+it; TVL includes the old valuation between the two calls. Covered by
+`contracts/registry/src/test_deactivated_valuation.rs`.
 
 ## Errors
 
@@ -181,6 +198,8 @@ in `contracts/registry/src/test.rs`.
 | 7    | InvalidInput       | empty name, or `asset_type` not in the canonical list |
 | 8    | NoPendingAdmin     | `accept_admin`/`cancel_admin_proposal` with no pending proposal |
 | 9    | DuplicateAsset     | token_contract already registered |
+| 10   | NoOracle           | `update_valuation_from_oracle` with no oracle configured |
+| 11   | AssetDeactivated   | valuation update on a deactivated asset |
 
 ## Events
 
@@ -233,7 +252,7 @@ without treating page reads as activity.
 
 | Parameter     | Semantics |
 |---------------|-----------|
-| `start_index` | First entry to return (0-based). Returns empty when ≥ total count. |
+| `start_index` | First entry to return (0-based). Returns empty when ≥ total count, after a single counter read and no asset lookups (issue #839). |
 | `page_size`   | Max entries to return. Capped at `MAX_PAGE_SIZE` (50). `0` also returns up to the cap. |
 
 Typical walk:
