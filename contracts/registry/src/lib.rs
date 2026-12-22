@@ -1546,6 +1546,8 @@ mod test_reactivate_asset_zero_input;
 #[cfg(test)]
 mod test_reactivate_asset_events;
 #[cfg(test)]
+mod test_rdj_get_asset_not_found;
+#[cfg(test)]
 mod test_assets_page_zero_empty;
 #[cfg(test)]
 mod test_valreb_valuation_range;

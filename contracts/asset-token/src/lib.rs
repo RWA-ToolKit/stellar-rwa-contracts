@@ -1609,6 +1609,8 @@ mod test_jurisdiction_cap;
 mod test_makeem_approve;
 #[cfg(test)]
 mod test_mint_batch;
+#[cfg(test)]
+mod test_rdj_valuation_cap_boundary;
 
 #[cfg(test)]
 mod test_admin_proposal_expiry;

@@ -199,6 +199,8 @@ const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 /// contracts; see `docs/admin-handover.md`.
 pub const ADMIN_PROPOSAL_TTL_LEDGERS: u32 = 7 * DAY_IN_LEDGERS;
 #[cfg(test)]
+mod test_rdj_readd_suspended;
+#[cfg(test)]
 mod test_jhaydeeee_record_acquisition;
 
 #[cfg(test)]
