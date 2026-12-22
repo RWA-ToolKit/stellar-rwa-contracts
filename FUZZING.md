@@ -45,8 +45,13 @@ deterministic smoke tests.
 
 ### Prerequisites
 
+The main workspace uses the stable toolchain in the root `rust-toolchain.toml`.
+The libFuzzer command-line path uses the separate toolchain pinned in
+`fuzz/rust-toolchain.toml` (nightly-2026-06-08) and `cargo-fuzz` 0.13.2:
+
 ```bash
-cargo install cargo-fuzz
+rustup toolchain install nightly-2026-06-08 --component llvm-tools-preview
+cargo +nightly-2026-06-08 install --locked cargo-fuzz --version 0.13.2
 ```
 
 ### Compliance fuzz targets (issue #456)
@@ -61,7 +66,7 @@ cargo run --bin <target>
 
 To run with libFuzzer (nightly only):
 ```bash
-cargo +nightly fuzz run <target> -- -max_total_time=600
+cargo +nightly-2026-06-08 fuzz run <target> -- -max_total_time=600
 ```
 
 Available `<target>` names:
@@ -115,7 +120,7 @@ cargo run --bin fuzz_dividend_arithmetic
 
 Or with libFuzzer:
 ```bash
-cargo +nightly fuzz run fuzz_dividend_arithmetic -- -max_len=1000 -max_total_time=300
+cargo +nightly-2026-06-08 fuzz run fuzz_dividend_arithmetic -- -max_len=1000 -max_total_time=300
 ```
 
 ## Interpreting Results
@@ -127,7 +132,7 @@ a descriptive message. A crash file is saved to
 
 To replay a crash:
 ```bash
-cargo +nightly fuzz run <target> artifacts/<target-name>/crash-<hash>
+cargo +nightly-2026-06-08 fuzz run <target> artifacts/<target-name>/crash-<hash>
 ```
 
 ## Filing Findings

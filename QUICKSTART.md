@@ -20,6 +20,12 @@ From a fresh clone to a fully deployed and exercised asset on testnet in
 > **Note:** this repo uses `wasm32v1-none` (not `wasm32-unknown-unknown`),
 > and the Stellar CLI (not `soroban-cli`). Commands from older guides or
 > tutorials that reference either of those will not work here.
+>
+> `wasm32v1-none` is the target used by the Soroban SDK 26 build and CI. If a
+> future Rust or SDK release exposes a compatibility problem, do not silently
+> substitute `wasm32-unknown-unknown`; evaluate the target change with the
+> contract build, interface-spec, and deployment checks together, then update
+> `rust-toolchain.toml`, CI, and this guide in the same reviewed change.
 
 ## Steps
 
