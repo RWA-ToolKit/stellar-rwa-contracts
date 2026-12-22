@@ -22,6 +22,14 @@ Every privileged (admin- or self-authorized) function across all four
 contracts, the role it requires, and the error raised for the wrong caller
 is documented in the [Authority Matrix](docs/AUTHORITY_MATRIX.md).
 
+## Security & Authority Model
+
+Before integrating or reviewing privileged contract flows, read the
+[Authority Matrix](docs/AUTHORITY_MATRIX.md) for caller requirements, the
+[admin handover guide](docs/admin-handover.md) for two-step ownership changes,
+and the [Security Policy](SECURITY.md) for supported versions and disclosure
+scope.
+
 Browse the generated API documentation at
 [RWA ToolKit rustdocs](https://rwa-toolkit.github.io/stellar-rwa-contracts/)
 (published from `main` by `.github/workflows/docs.yml`).
@@ -138,3 +146,6 @@ MIT — see [LICENSE](LICENSE).
 
 <!-- handsoff-issue-427 -->
 - #427: dividend: `claim` still pays out on a cancelled distribution because cancel leaves the snapshot in place and `claim` never checks `completed`
+
+<!-- handsoff-issue-581 -->
+- #581: dividend: test reclaim_unclaimed's unauthorised caller

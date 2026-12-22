@@ -1,0 +1,5 @@
+# cargo-fuzz 0.13.2's published build used this nightly compiler.
+[toolchain]
+channel = "nightly-2026-06-08"
+components = ["llvm-tools-preview"]
+profile = "minimal"
