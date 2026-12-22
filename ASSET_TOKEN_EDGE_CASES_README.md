@@ -60,6 +60,17 @@ ever reach.
 - Pinned by the existing `test_mint_to_noncompliant_fails` and
   `test_mint_batch_reverts_entirely_on_noncompliant_recipient`.
 
+## Decision-to-test map
+
+These links connect each policy decision to the tests that pin the behavior.
+
+| Edge case | Test coverage |
+|---|---|
+| Zero or negative amount is rejected | [`test_zero_amount_rejected`](contracts/asset-token/src/test.rs), [`test_negative_amount_rejected`](contracts/asset-token/src/test.rs); delegated transfer also checks zero in [`test_transfer_from_zero_amount_rejected`](contracts/asset-token/src/test_valreb_transfer_from_allowance.rs). |
+| Self-transfer leaves balances unchanged and observes compliance | [`test_self_transfer_no_inflation`](contracts/asset-token/src/test.rs), [`test_self_transfer_exceeding_balance_fails`](contracts/asset-token/src/test.rs), [`test_self_transfer_by_suspended_holder_fails`](contracts/asset-token/src/test.rs). |
+| Suspended or removed holder cannot burn | [`test_burn_blocked_when_holder_suspended`](contracts/asset-token/src/test.rs), [`test_burn_blocked_when_holder_not_compliant`](contracts/asset-token/src/test.rs). |
+| Mint requires a compliant recipient, including batch mint | [`test_mint_to_noncompliant_fails`](contracts/asset-token/src/test.rs), [`test_mint_batch_reverts_entirely_on_noncompliant_recipient`](contracts/asset-token/src/test.rs), [`test_mint_batch_reverts_entirely_on_noncompliant_recipient`](contracts/asset-token/src/test_mint_batch.rs). |
+
 ## Files touched
 
 - `contracts/asset-token/src/lib.rs` — rustdoc explaining each decision on

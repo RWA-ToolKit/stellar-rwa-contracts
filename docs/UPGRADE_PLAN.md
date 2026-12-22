@@ -93,3 +93,17 @@ The PR title should be `"chore: upgrade soroban-sdk to vXX"`. Paste the full che
 | SDK version | Date upgraded | PR | Notes |
 |-------------|---------------|----|-------|
 | 26 | (initial) | — | Baseline |
+
+## CI test runner evaluation (issue #934)
+
+**Decision: keep `cargo test --workspace` for now.** The repository does not
+record CI test-job duration history, so there is no measured bottleneck to
+justify adding and maintaining a second runner. Cargo already runs the test
+harnesses with its normal test-thread parallelism; `cargo-nextest` may improve
+cross-binary scheduling and failure output, but changing runners without a
+baseline would make the performance claim unverified.
+
+Revisit this decision after collecting several weeks of CI test-job durations.
+Compare median and tail duration, failure diagnostics, and support for the
+workspace's Soroban test setup. If nextest wins on those measures, trial it in
+a separate CI job before replacing the existing test command.

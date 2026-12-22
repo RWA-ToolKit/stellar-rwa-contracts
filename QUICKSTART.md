@@ -20,6 +20,12 @@ From a fresh clone to a fully deployed and exercised asset on testnet in
 > **Note:** this repo uses `wasm32v1-none` (not `wasm32-unknown-unknown`),
 > and the Stellar CLI (not `soroban-cli`). Commands from older guides or
 > tutorials that reference either of those will not work here.
+>
+> `wasm32v1-none` is the target used by the Soroban SDK 26 build and CI. If a
+> future Rust or SDK release exposes a compatibility problem, do not silently
+> substitute `wasm32-unknown-unknown`; evaluate the target change with the
+> contract build, interface-spec, and deployment checks together, then update
+> `rust-toolchain.toml`, CI, and this guide in the same reviewed change.
 
 ## Steps
 
@@ -156,6 +162,28 @@ corresponding contract's interface spec (under `target/interface-specs/`).
 The CI job `check-quickstart-params` runs this script on every pull request,
 so a drift between the docs and the actual contract signatures will fail CI
 before it can be merged.
+
+## Running tests
+
+Run the complete workspace suite before a broad change:
+
+```bash
+cargo test --workspace
+```
+
+For focused development, use Cargo's `-p` option to run one contract package's
+tests. The package names are `asset-token`, `compliance`, `dividend`, and
+`registry`:
+
+```bash
+cargo test -p asset-token
+cargo test -p compliance
+cargo test -p dividend
+cargo test -p registry
+```
+
+The single-package commands still resolve workspace dependencies; use the
+workspace command when you need coverage across contract boundaries.
 
 ## Integrating from TypeScript
 

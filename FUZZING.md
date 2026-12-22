@@ -45,8 +45,13 @@ deterministic smoke tests.
 
 ### Prerequisites
 
+The main workspace uses the stable toolchain in the root `rust-toolchain.toml`.
+The libFuzzer command-line path uses the separate toolchain pinned in
+`fuzz/rust-toolchain.toml` (nightly-2026-06-08) and `cargo-fuzz` 0.13.2:
+
 ```bash
-cargo install cargo-fuzz
+rustup toolchain install nightly-2026-06-08 --component llvm-tools-preview
+cargo +nightly-2026-06-08 install --locked cargo-fuzz --version 0.13.2
 ```
 
 ### Compliance fuzz targets (issue #456)
@@ -61,7 +66,7 @@ cargo run --bin <target>
 
 To run with libFuzzer (nightly only):
 ```bash
-cargo +nightly fuzz run <target> -- -max_total_time=600
+cargo +nightly-2026-06-08 fuzz run <target> -- -max_total_time=600
 ```
 
 Available `<target>` names:
@@ -76,15 +81,13 @@ Available `<target>` names:
 
 Minimum recommended CI runtime: **10 minutes per target** (`-max_total_time=600`).
 
-### CI smoke tests (issue #706)
+### CI coverage
 
-The CI workflow builds and runs every deterministic fuzz binary registered in
-`fuzz/Cargo.toml`: `compliance_batch_allowlist`, `compliance_expiry`,
-`compliance_jurisdiction_race`, `compliance_is_allowed`, and
-`asset_token_transfer_batch`. Each run is capped at 120 seconds so a stuck
-harness fails CI rather than running indefinitely. These short deterministic
-runs check that the harnesses compile and execute; they are not a replacement
-for longer fuzzing campaigns.
+The current CI workflow excludes `rwa-fuzz` from the Wasm build and does not
+run the host fuzz binaries. The deterministic harnesses can be compiled and
+run locally with the commands above. If a CI smoke job is introduced, list each
+binary explicitly, give each run a timeout, and keep those short runs separate
+from longer fuzzing campaigns.
 
 ### Asset-token transfer_batch target (issue #493)
 
@@ -115,7 +118,7 @@ cargo run --bin fuzz_dividend_arithmetic
 
 Or with libFuzzer:
 ```bash
-cargo +nightly fuzz run fuzz_dividend_arithmetic -- -max_len=1000 -max_total_time=300
+cargo +nightly-2026-06-08 fuzz run fuzz_dividend_arithmetic -- -max_len=1000 -max_total_time=300
 ```
 
 ## Interpreting Results
@@ -127,7 +130,7 @@ a descriptive message. A crash file is saved to
 
 To replay a crash:
 ```bash
-cargo +nightly fuzz run <target> artifacts/<target-name>/crash-<hash>
+cargo +nightly-2026-06-08 fuzz run <target> artifacts/<target-name>/crash-<hash>
 ```
 
 ## Filing Findings
@@ -144,11 +147,11 @@ If the fuzzer discovers a crash or invariant violation:
 
 ## Current Coverage
 
-| Target                         | Contract   | Invariants verified |
-|--------------------------------|------------|---------------------|
-| `fuzz_dividend_arithmetic`     | dividend   | claim total <= pool; overflow/underflow detection; dust |
-| `compliance_batch_allowlist`   | compliance | counter == list len; atomic batch commit/revert |
-| `compliance_expiry`            | compliance | expiry boundary semantics; sentinel `0` never lapses |
-| `compliance_jurisdiction_race` | compliance | blocked jur always denies; blocked list <-> flag consistency |
-| `compliance_is_allowed`        | compliance | correct boolean for all status x expiry x block x hold-period combinations |
-| `asset_token_transfer_batch`   | asset-token | success implies positive amounts, compliant recipients, unpaused token; total supply conserved; no negative balances; self-transfer batches are no-ops |
+| Target | Contract | Bug class or motivation | Invariants verified |
+|---|---|---|---|
+| `fuzz_dividend_arithmetic` | dividend | Overflow/underflow and rounding at claim boundaries (issue #378). | Claims never exceed the pool; checked arithmetic rejects overflow/underflow; rounding dust is bounded. |
+| `compliance_batch_allowlist` | compliance | Partial batch mutation and counter/list divergence on invalid entries (issue #456). | Counter equals stored list length; a rejected batch commits no partial entries. |
+| `compliance_expiry` | compliance | Expiry off-by-one and mishandling the `0` never-expire sentinel (issue #456). | Positive expiry is enforced at its ledger boundary; `0` never expires. |
+| `compliance_jurisdiction_race` | compliance | Inconsistent results when jurisdiction blocks change around KYC updates; the repository does not record a single originating issue. | A blocked jurisdiction always denies; the blocked list and lookup flag agree. |
+| `compliance_is_allowed` | compliance | Missed state combinations across status, expiry, blocks, and holding periods (issue #456). | Result matches the contract policy for the generated state combination. |
+| `asset_token_transfer_batch` | asset-token | Overflow, partial batch effects, or missed transfer gates (issue #493). | Successful batches preserve supply, use positive amounts, require compliance and an unpaused token; self-transfers do not change balances. |
