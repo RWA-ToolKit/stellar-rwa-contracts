@@ -2794,6 +2794,30 @@ fn test_block_jurisdiction_batch_orderings_converge() {
     let _ = ir;
 }
 
+/// A jurisdiction block racing with KYC reclassification must follow the
+/// record's current jurisdiction rather than leaving stale holder state.
+#[test]
+fn test_jurisdiction_block_and_reapproval_converge_deterministically() {
+    let (env, client, admin) = setup();
+    let holder = Address::generate(&env);
+    let us = String::from_str(&env, "US");
+    let de = String::from_str(&env, "DE");
+
+    client.add_to_allowlist(&admin, &holder, &us, &0);
+    client.block_jurisdiction(&admin, &us);
+    assert!(!client.is_allowed(&holder));
+
+    client.add_to_allowlist(&admin, &holder, &de, &0);
+    assert!(client.is_allowed(&holder));
+
+    client.block_jurisdiction(&admin, &de);
+    client.unblock_jurisdiction(&admin, &us);
+    assert!(!client.is_allowed(&holder));
+    client.unblock_jurisdiction(&admin, &de);
+    assert!(client.is_allowed(&holder));
+    assert_eq!(client.get_record(&holder).unwrap().jurisdiction, de);
+}
+
 // ---- issue #720: is_allowed resource budget ----
 
 #[test]

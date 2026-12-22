@@ -99,7 +99,7 @@ source receives fixes.
 All deployed contract ids listed in [`DEPLOYMENTS.md`](DEPLOYMENTS.md) are in
 scope, including an instance whose deployed version predates the current source
 version. The current source `VERSION` constants are: asset-token `1`, compliance
-`2`, dividend `5`, and registry `2`. These values are exposed by each contract's
+`3`, dividend `7`, and registry `3`. These values are exposed by each contract's
 `version()` function.
 
 ## Out of Scope

@@ -317,6 +317,19 @@ Guidelines:
 - When a release is cut, move the `Unreleased` entries under a new version
   heading with the release date.
 
+## Cargo and on-chain contract versions
+
+The package versions in the contract `Cargo.toml` files and the `VERSION`
+constants returned by deployed contracts are intentionally separate. Cargo
+versions describe workspace package metadata; `VERSION` identifies the on-chain
+ABI and behavior/storage schema consumed by clients and indexers.
+
+Do not infer a deployed contract's source revision from its Cargo version, and
+do not bump Cargo versions merely because an on-chain `VERSION` changes. When
+changing externally observable behavior or storage layout, bump that contract's
+`VERSION`, add the corresponding changelog entry, and use the commit or release
+tag that deployed the contract to map it to source.
+
 ## The compliance model & cross-contract calls
 
 The **compliance** contract is the source of truth for who may hold or transfer
