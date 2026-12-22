@@ -119,6 +119,7 @@ pub enum Error {
 }
 
 const DAY_IN_LEDGERS: u32 = 17_280;
+// See docs/storage-ttl-strategy.md for the policy and full extend_ttl inventory.
 const INSTANCE_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
 const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 

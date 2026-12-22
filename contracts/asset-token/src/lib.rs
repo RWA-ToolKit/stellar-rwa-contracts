@@ -65,11 +65,12 @@ pub struct AssetMetadata {
     /// e.g. "real_estate", "invoice", "commodity".
     pub asset_type: String,
     pub total_supply: i128,
+    /// Display decimals for token amounts; see `docs/token-scaling.md`.
     pub decimals: u32,
     pub admin: Address,
     pub compliance_contract: Address,
     pub asset_description: String,
-    /// Asset value in USD cents.
+    /// Asset value in USD cents; see `docs/valuation-convention.md`.
     pub valuation: i128,
     pub paused: bool,
     /// Optional emergency-pause delegate (issue #1). May call `pause` but
@@ -170,6 +171,7 @@ mod test_valreb_contract_health;
 mod test_valreb_pause_grace;
 
 const DAY_IN_LEDGERS: u32 = 17_280;
+// See docs/storage-ttl-strategy.md for the policy and full extend_ttl inventory.
 const INSTANCE_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
 const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 
