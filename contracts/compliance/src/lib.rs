@@ -64,6 +64,24 @@ pub struct AllowlistEntry {
     pub expires_at: u32,
 }
 
+/// Compliance-program health snapshot returned by
+/// [`ComplianceContract::get_compliance_summary`] (issue #917).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComplianceSummary {
+    /// Addresses on the allowlist, suspended ones included; the same figure
+    /// as [`ComplianceContract::get_allowlist_count`].
+    pub allowlist_count: u32,
+    /// Allowlisted addresses that are not suspended
+    /// (`allowlist_count - suspended_count`). Records past `expires_at` stay
+    /// counted until [`ComplianceContract::prune_expired`] removes them.
+    pub allowed_count: u32,
+    /// Addresses currently `Suspended`.
+    pub suspended_count: u32,
+    /// Jurisdictions currently blocked.
+    pub blocked_jurisdiction_count: u32,
+}
+
 /// A single KYC record for an address.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +127,9 @@ enum DataKey {
     /// sync by `append_to_allowlist` / `remove_from_allowlist` so
     /// `get_allowlist_count` never has to walk any pages.
     AllowlistCount,
+    /// Number of records currently `Suspended` (issue #917), kept in step by
+    /// `suspend`, `reinstate`, re-approval, `remove` and `prune_expired`.
+    SuspendedCount,
     Record(Address),
     Blocked(String),
     /// Ordered list of every jurisdiction currently blocked, kept in sync
@@ -358,6 +379,9 @@ impl ComplianceContract {
         if prev.is_none() {
             append_to_allowlist(&env, &address);
         }
+        if matches!(prev, Some(ref r) if r.status == ComplianceStatus::Suspended) {
+            adjust_suspended_count(&env, -1);
+        }
         bump_instance(&env);
 
         // Emit before/after state so off-chain systems can distinguish a fresh
@@ -460,6 +484,9 @@ impl ComplianceContract {
             if prev.is_none() {
                 append_to_allowlist(&env, &address);
             }
+            if matches!(prev, Some(ref r) if r.status == ComplianceStatus::Suspended) {
+                adjust_suspended_count(&env, -1);
+            }
 
             let (prev_jurisdiction, prev_expires_at, was_suspended) = match prev {
                 Some(ref r) => (
@@ -511,6 +538,9 @@ impl ComplianceContract {
     pub fn suspend(env: Env, admin: Address, address: Address) {
         require_admin(&env, &admin);
         let mut record = load_record(&env, &address);
+        if record.status != ComplianceStatus::Suspended {
+            adjust_suspended_count(&env, 1);
+        }
         record.status = ComplianceStatus::Suspended;
         env.storage()
             .persistent()
@@ -553,6 +583,7 @@ impl ComplianceContract {
             panic_with_error(&env, Error::NotSuspended);
         }
         record.status = ComplianceStatus::Approved;
+        adjust_suspended_count(&env, -1);
         env.storage()
             .persistent()
             .set(&DataKey::Record(address.clone()), &record);
@@ -635,12 +666,15 @@ impl ComplianceContract {
     /// Emits topic `("removed", address)` with data `()`.
     pub fn remove(env: Env, admin: Address, address: Address) {
         require_admin(&env, &admin);
-        if !env
+        let Some(record) = env
             .storage()
             .persistent()
-            .has(&DataKey::Record(address.clone()))
-        {
+            .get::<_, KycRecord>(&DataKey::Record(address.clone()))
+        else {
             panic_with_error(&env, Error::RecordNotFound);
+        };
+        if record.status == ComplianceStatus::Suspended {
+            adjust_suspended_count(&env, -1);
         }
         env.storage()
             .persistent()
@@ -1215,6 +1249,40 @@ impl ComplianceContract {
         blocked_list(&env)
     }
 
+    /// Compliance-program health snapshot in one call (issue #917): allowlist
+    /// size, how many of those are suspended or not, and how many
+    /// jurisdictions are blocked.
+    ///
+    /// Every figure is a stored counter or list length, so the cost does not
+    /// grow with the allowlist.
+    ///
+    /// # Authority
+    /// None — anyone may call.
+    ///
+    /// # Errors
+    /// None.
+    ///
+    /// # Events
+    /// None.
+    pub fn get_compliance_summary(env: Env) -> ComplianceSummary {
+        let allowlist_count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::AllowlistCount)
+            .unwrap_or(0);
+        let suspended_count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::SuspendedCount)
+            .unwrap_or(0);
+        ComplianceSummary {
+            allowlist_count,
+            allowed_count: allowlist_count.saturating_sub(suspended_count),
+            suspended_count,
+            blocked_jurisdiction_count: blocked_list(&env).len(),
+        }
+    }
+
     /// Prune expired records from the allowlist. Admin only (issue #21).
     ///
     /// Removes expired entries from persistent storage and the allowlist page
@@ -1290,6 +1358,9 @@ impl ComplianceContract {
                                 .remove(&DataKey::AllowlistPageOf(addr.clone()));
                             env.events()
                                 .publish((symbol_short!("expired"), addr.clone()), r.expires_at);
+                            if r.status == ComplianceStatus::Suspended {
+                                adjust_suspended_count(&env, -1);
+                            }
                             false
                         } else {
                             true
@@ -1304,6 +1375,18 @@ impl ComplianceContract {
                 }
             }
             if changed {
+                // Every dropped entry was counted in `AllowlistCount` when it
+                // was appended; without this the count kept including pruned
+                // addresses (issue #917).
+                let dropped = page.len() - next.len();
+                let count: u32 = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::AllowlistCount)
+                    .unwrap_or(0u32);
+                env.storage()
+                    .instance()
+                    .set(&DataKey::AllowlistCount, &count.saturating_sub(dropped));
                 env.storage()
                     .persistent()
                     .set(&DataKey::AllowlistPage(page_idx), &next);
@@ -1901,3 +1984,22 @@ mod test;
 mod test_jhaydeeee_jurisdiction_case;
 #[cfg(test)]
 mod test_check_transfer;
+#[cfg(test)]
+mod test_compliance_summary;
+
+/// Move the stored suspended-record count by `delta` (issue #917).
+fn adjust_suspended_count(env: &Env, delta: i32) {
+    let count: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::SuspendedCount)
+        .unwrap_or(0);
+    let next = if delta < 0 {
+        count.saturating_sub(delta.unsigned_abs())
+    } else {
+        count.saturating_add(delta as u32)
+    };
+    env.storage()
+        .instance()
+        .set(&DataKey::SuspendedCount, &next);
+}

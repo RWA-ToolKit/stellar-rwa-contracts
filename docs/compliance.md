@@ -167,6 +167,15 @@ ever had an approved address was invisible that way. This reads the
 contract's authoritative blocked set directly, so that inference workaround
 is no longer needed.
 
+### `get_compliance_summary() -> ComplianceSummary`
+Program-health snapshot in one call (issue #917): `allowlist_count` (same as
+`get_allowlist_count`, suspended addresses included), `suspended_count`,
+`allowed_count` (`allowlist_count - suspended_count`) and
+`blocked_jurisdiction_count`. Every figure is a stored counter or list length,
+so the cost does not grow with the allowlist. Records past `expires_at` stay in
+`allowlist_count` and `allowed_count` until `prune_expired` removes them.
+Public; no events.
+
 ### `get_admin() -> Address`
 The configured admin. Errors: `NotInitialized (#2)`.
 

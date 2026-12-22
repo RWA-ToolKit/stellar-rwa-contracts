@@ -14,6 +14,8 @@ the full convention; CI flags contract changes that do not update this file.
 - **build**: `dividend` and `registry` link as Wasm again: `AssetMetadata` moved to `rwa-common` (re-exported by `asset-token`, same XDR) so they no longer link asset-token's exported functions (duplicate symbols); CI's Wasm build excludes the std-only `rwa-fuzz` crate.
 - **registry**: `deactivate_asset`/`reactivate_asset` called by a non-admin now fail with `Error::Unauthorized` as documented when the asset's token is not an asset-token contract, instead of a host storage error.
 
+- **compliance**: `prune_expired` now decrements `AllowlistCount` for every record it prunes. Before, `get_allowlist_count` kept counting pruned addresses (#917).
+
 ### Changed
 - **registry**: `get_assets_page` and `get_all_assets` return early when the start is past the last asset, before any range arithmetic or asset lookup. Results are unchanged (#839).
 - **docs**: `SECURITY.md` defines severity levels and states that no paid bug bounty programme exists (#848); `docs/admin-handover.md` adds a compromised-admin response procedure, a timelock evaluation and the actual per-contract proposal expiry windows (#840); `docs/registry.md` documents that valuation updates on deactivated assets are rejected (#847).
@@ -35,6 +37,9 @@ the full convention; CI flags contract changes that do not update this file.
 - **scripts**: `scripts/onboard_asset.sh` walks an operator through allowlisting, deploying and linking an asset-token, and registering it, confirming each step and verifying it on chain; tested against a stub CLI in `scripts/tests/` (#908).
 - **admin handover**: all four contracts now test that only the proposed successor can accept, cancellation clears the pending address, and a new proposal replaces the previous nominee; added an end-to-end CLI walkthrough.
 - **asset-token**: `mint_batch` mints to multiple compliance-approved recipients in one call. Admin only; each `(recipient, amount)` pair is checked individually and the whole call reverts if any recipient fails compliance.
+- **compliance**: `get_compliance_summary()` returns allowlist, allowed, suspended and blocked-jurisdiction counts in one call, backed by a new `SuspendedCount` counter. `VERSION` 4 (#917).
+- **scripts**: `scripts/estimate_batch_cost.sh` (wrapping `contracts/asset-token/examples/batch_cost.rs`) reports the metered cost of an `allowlist`, `mint` or `transfer` batch against the Mainnet per-transaction limits and finds the largest batch that fits (#919).
+- **docs**: `docs/INVARIANTS.md` lists each contract's cross-function invariants with the tests that check them and their status (#920); `docs/dividend.md` documents one payment token per distribution as a known limitation, with how to split a payout across tokens (#918).
 - **compliance**: `add_to_allowlist_batch` adds many addresses at once, with the same expiry check, jurisdiction normalisation, audit-trail capture and per-address `approved` event as `add_to_allowlist`. A failing entry reverts the call.
 - **compliance**: `suspend_batch`, `reinstate_batch`, and `remove_batch` apply the corresponding single-address operation to a `Vec<Address>` in one transaction, keeping the same admin auth, status checks, and per-address events (#729). A failing entry reverts the whole batch.
 - **compliance**: `status_of` returns an address's stored KYC status, distinguishing "never seen" (`None`) from an approved record. Deprecated `Pending`/`Rejected` variants are never written and remain only for ABI stability.
