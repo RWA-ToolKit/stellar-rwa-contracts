@@ -27,6 +27,7 @@ mod admin;
 mod allowlist;
 mod internal;
 mod jurisdiction;
+mod makeem_version;
 
 use admin::{bump_instance, load_record, require_admin};
 use allowlist::{allowlist_meta, append_to_allowlist, remove_from_allowlist};

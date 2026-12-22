@@ -13,6 +13,7 @@ use soroban_sdk::{
     Env, String, Vec,
 };
 use rwa_common::validation::check_str as common_check_str;
+mod makeem_version;
 
 // NOTE: The `Ids` instance-storage key is retained in the enum only for
 // forward-compatibility reads of contracts already deployed; it is no longer

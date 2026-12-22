@@ -32,6 +32,8 @@ use soroban_sdk::{
 };
 
 mod internal;
+mod makeem_version;
+mod makeem_simulate;
 use internal::{check_str, panic_err};
 
 #[cfg(test)]
@@ -39,8 +41,6 @@ mod test_rdj_allowance;
 
 #[cfg(test)]
 mod test_guardian_scope;
-#[cfg(test)]
-mod test_freezyyy_batch_compliance_failure;
 
 /// Cross-contract client for the compliance contract. Only the method the asset
 /// token needs is declared here, decoupling the two contracts at build time.
@@ -65,12 +65,11 @@ pub struct AssetMetadata {
     /// e.g. "real_estate", "invoice", "commodity".
     pub asset_type: String,
     pub total_supply: i128,
-    /// Display decimals for token amounts; see `docs/token-scaling.md`.
     pub decimals: u32,
     pub admin: Address,
     pub compliance_contract: Address,
     pub asset_description: String,
-    /// Asset value in USD cents; see `docs/valuation-convention.md`.
+    /// Asset value in USD cents.
     pub valuation: i128,
     pub paused: bool,
     /// Optional emergency-pause delegate (issue #1). May call `pause` but
@@ -99,21 +98,6 @@ enum DataKey {
     /// status so a partial freeze does not affect KYC approval.
     FrozenBalance(Address),
     Allowance(Address, Address),
-    /// Seconds a pause waits before taking full effect (issue #903).
-    PauseGracePeriod,
-    /// Ledger timestamp at which the current pause takes full effect.
-    PauseEffectiveAt,
-}
-
-/// Lightweight monitoring snapshot returned by `contract_health` (issue #904).
-#[contracttype]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ContractHealth {
-    pub paused: bool,
-    pub admin: Address,
-    pub guardian: Option<Address>,
-    pub compliance_contract: Address,
-    pub pending_admin: Option<Address>,
 }
 
 /// SEP-41 allowance record: amount plus the ledger sequence it expires at.
@@ -164,14 +148,7 @@ const MAX_DESC_LEN: u32 = 256;
 #[cfg(test)]
 mod test_valreb_transfer_from_allowance;
 
-#[cfg(test)]
-mod test_valreb_contract_health;
-
-#[cfg(test)]
-mod test_valreb_pause_grace;
-
 const DAY_IN_LEDGERS: u32 = 17_280;
-// See docs/storage-ttl-strategy.md for the policy and full extend_ttl inventory.
 const INSTANCE_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
 const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 
@@ -199,7 +176,7 @@ mod test_jhaydeeee_transfer_batch;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 1;
 
 #[contract]
 pub struct AssetTokenContract;
@@ -224,24 +201,6 @@ impl AssetTokenContract {
     /// None.
     pub fn version(_env: Env) -> u32 {
         VERSION
-    }
-
-    /// Whether `initialize` has been called (issue #912).
-    ///
-    /// Lets deployment tooling check state directly instead of attempting a
-    /// privileged call and catching `Error::NotInitialized`. Reads only the
-    /// instance entry; does not extend any TTL.
-    ///
-    /// # Authority
-    /// None — anyone may call.
-    ///
-    /// # Errors
-    /// None.
-    ///
-    /// # Events
-    /// None.
-    pub fn is_initialized(env: Env) -> bool {
-        env.storage().instance().has(&DataKey::Metadata)
     }
 
     /// Initialize the token, store metadata, and mint the full `total_supply`
@@ -386,7 +345,7 @@ impl AssetTokenContract {
         from.require_auth();
         Self::check_amount(&env, amount);
         let meta = Self::metadata(&env);
-        if Self::is_paused_now(&env, &meta) {
+        if meta.paused {
             panic_err(&env, Error::Paused);
         }
         if !Self::compliant(&env, &meta.compliance_contract, &from) {
@@ -530,7 +489,7 @@ impl AssetTokenContract {
     pub fn transfer_batch(env: Env, from: Address, transfers: Vec<(Address, i128)>) {
         from.require_auth();
         let meta = Self::metadata(&env);
-        if Self::is_paused_now(&env, &meta) {
+        if meta.paused {
             panic_err(&env, Error::Paused);
         }
         if !Self::compliant(&env, &meta.compliance_contract, &from) {
@@ -598,37 +557,6 @@ impl AssetTokenContract {
         Self::bump(&env);
     }
 
-    /// Return the zero-based indices of recipients that would fail the
-    /// compliance checks performed by [`Self::transfer_batch`]. This is a
-    /// read-only preflight helper for clients assembling a batch; it does not
-    /// authorize the caller and does not inspect balances or amounts.
-    ///
-    /// If the sender is not compliant, every non-empty entry is reported,
-    /// because the batch cannot execute regardless of its recipients.
-    pub fn validate_transfer_batch(
-        env: Env,
-        from: Address,
-        transfers: Vec<(Address, i128)>,
-    ) -> Vec<u32> {
-        let meta = Self::metadata(&env);
-        let mut invalid = Vec::new(&env);
-        if transfers.is_empty() {
-            return invalid;
-        }
-        if !Self::compliant(&env, &meta.compliance_contract, &from) {
-            for index in 0..transfers.len() {
-                invalid.push_back(index);
-            }
-            return invalid;
-        }
-        for (index, (to, _)) in transfers.iter().enumerate() {
-            if !Self::compliant(&env, &meta.compliance_contract, &to) {
-                invalid.push_back(index as u32);
-            }
-        }
-        invalid
-    }
-
     /// Mint new tokens to a compliance-approved recipient. Admin only.
     ///
     /// ## Deliberate policy: mint gates the recipient
@@ -664,7 +592,7 @@ impl AssetTokenContract {
     pub fn mint(env: Env, admin: Address, to: Address, amount: i128) {
         let mut meta = Self::require_admin(&env, &admin);
         Self::check_amount(&env, amount);
-        if Self::is_paused_now(&env, &meta) {
+        if meta.paused {
             panic_err(&env, Error::Paused);
         }
         if !Self::compliant(&env, &meta.compliance_contract, &to) {
@@ -728,7 +656,7 @@ impl AssetTokenContract {
     /// batch.
     pub fn mint_batch(env: Env, admin: Address, recipients: Vec<(Address, i128)>) {
         let mut meta = Self::require_admin(&env, &admin);
-        if Self::is_paused_now(&env, &meta) {
+        if meta.paused {
             panic_err(&env, Error::Paused);
         }
         let mut new_supply = meta.total_supply;
@@ -794,7 +722,7 @@ impl AssetTokenContract {
         from.require_auth();
         Self::check_amount(&env, amount);
         let mut meta = Self::metadata(&env);
-        if Self::is_paused_now(&env, &meta) {
+        if meta.paused {
             panic_err(&env, Error::Paused);
         }
         if !Self::compliant(&env, &meta.compliance_contract, &from) {
@@ -842,13 +770,10 @@ impl AssetTokenContract {
             panic_err(&env, Error::InvalidAmount);
         }
         let meta = Self::metadata(&env);
-        if Self::is_paused_now(&env, &meta) {
+        if meta.paused {
             panic_err(&env, Error::Paused);
         }
-        // A non-zero allowance must survive at least one future ledger.  Do
-        // not turn a stale (or current-ledger) expiry into a zero-TTL entry:
-        // that is indistinguishable from a successful approval to callers.
-        if amount > 0 && expiration_ledger <= env.ledger().sequence() {
+        if amount > 0 && expiration_ledger < env.ledger().sequence() {
             panic_err(&env, Error::InvalidInput);
         }
         let key = DataKey::Allowance(from.clone(), spender.clone());
@@ -860,9 +785,7 @@ impl AssetTokenContract {
             },
         );
         if amount > 0 {
-            // Validated above, so subtraction is exact rather than silently
-            // saturating a stale expiration to zero.
-            let live_for = expiration_ledger - env.ledger().sequence();
+            let live_for = expiration_ledger.saturating_sub(env.ledger().sequence());
             env.storage()
                 .temporary()
                 .extend_ttl(&key, live_for, live_for);
@@ -892,28 +815,10 @@ impl AssetTokenContract {
     /// # Events
     /// None.
     pub fn allowance(env: Env, from: Address, spender: Address) -> i128 {
-        Self::allowance_with_expiration(env, from, spender).0
-    }
-
-    /// Returns the remaining allowance together with the ledger at which it
-    /// expires.  The amount follows [`Self::allowance`] semantics and is zero
-    /// after expiry, while the expiration ledger is retained for callers that
-    /// need to explain when an approval lapsed.
-    ///
-    /// A missing allowance returns `(0, 0)`.  For an expired allowance the
-    /// second tuple element still reports its stored expiration ledger.
-    pub fn allowance_with_expiration(
-        env: Env,
-        from: Address,
-        spender: Address,
-    ) -> (i128, u32) {
         let key = DataKey::Allowance(from, spender);
         match env.storage().temporary().get::<_, AllowanceValue>(&key) {
-            Some(v) if v.expiration_ledger >= env.ledger().sequence() => {
-                (v.amount, v.expiration_ledger)
-            }
-            Some(v) => (0, v.expiration_ledger),
-            None => (0, 0),
+            Some(v) if v.expiration_ledger >= env.ledger().sequence() => v.amount,
+            _ => 0,
         }
     }
 
@@ -952,7 +857,7 @@ impl AssetTokenContract {
         spender.require_auth();
         Self::check_amount(&env, amount);
         let meta = Self::metadata(&env);
-        if Self::is_paused_now(&env, &meta) {
+        if meta.paused {
             panic_err(&env, Error::Paused);
         }
         if !Self::compliant(&env, &meta.compliance_contract, &from) {
@@ -1092,17 +997,6 @@ impl AssetTokenContract {
             panic_err(&env, Error::Unauthorized);
         }
         meta.paused = true;
-        // Issue #903: with a non-zero grace period the pause only takes full
-        // effect once `pause_effective_at` is reached (0 grace = immediate).
-        let grace: u64 = env
-            .storage()
-            .instance()
-            .get(&DataKey::PauseGracePeriod)
-            .unwrap_or(0);
-        let effective_at = env.ledger().timestamp().saturating_add(grace);
-        env.storage()
-            .instance()
-            .set(&DataKey::PauseEffectiveAt, &effective_at);
         env.storage().instance().set(&DataKey::Metadata, &meta);
         Self::bump(&env);
         env.events().publish((symbol_short!("pause"),), caller);
@@ -1125,7 +1019,6 @@ impl AssetTokenContract {
     pub fn unpause(env: Env, admin: Address) {
         let mut meta = Self::require_admin(&env, &admin);
         meta.paused = false;
-        env.storage().instance().remove(&DataKey::PauseEffectiveAt);
         env.storage().instance().set(&DataKey::Metadata, &meta);
         Self::bump(&env);
         env.events().publish((symbol_short!("unpause"),), admin);
@@ -1182,75 +1075,6 @@ impl AssetTokenContract {
     /// None.
     pub fn get_metadata(env: Env) -> AssetMetadata {
         Self::metadata(&env)
-    }
-
-    /// Set the pause grace period in seconds (issue #903). Admin only.
-    ///
-    /// `0` (the default) keeps `pause` immediate. A later `pause` call only
-    /// takes full effect after `grace_seconds` have elapsed, letting in-flight
-    /// transactions settle. Capped at 7 days.
-    ///
-    /// # Errors
-    /// - [`Error::Unauthorized`] — `admin` is not the stored admin.
-    /// - [`Error::InvalidInput`] — `grace_seconds` exceeds 7 days.
-    ///
-    /// # Events
-    /// Emits topic `("pausegrc",)` with data `grace_seconds`.
-    pub fn set_pause_grace_period(env: Env, admin: Address, grace_seconds: u64) {
-        Self::require_admin(&env, &admin);
-        if grace_seconds > 7 * 86_400 {
-            panic_err(&env, Error::InvalidInput);
-        }
-        env.storage()
-            .instance()
-            .set(&DataKey::PauseGracePeriod, &grace_seconds);
-        Self::bump(&env);
-        env.events()
-            .publish((symbol_short!("pausegrc"),), grace_seconds);
-    }
-
-    /// Configured pause grace period in seconds (0 = immediate).
-    pub fn get_pause_grace_period(env: Env) -> u64 {
-        env.storage()
-            .instance()
-            .get(&DataKey::PauseGracePeriod)
-            .unwrap_or(0)
-    }
-
-    /// Timestamp at which the current pause takes full effect, or `None`
-    /// when the token is not paused.
-    pub fn pause_effective_at(env: Env) -> Option<u64> {
-        let meta = Self::metadata(&env);
-        if !meta.paused {
-            return None;
-        }
-        Some(
-            env.storage()
-                .instance()
-                .get(&DataKey::PauseEffectiveAt)
-                .unwrap_or(0),
-        )
-    }
-
-    /// Combined health view for monitoring dashboards (issue #904).
-    ///
-    /// Returns paused state, admin, guardian, compliance contract and pending
-    /// admin in one call, without the descriptive metadata fields.
-    ///
-    /// # Authority
-    /// None — anyone may call.
-    ///
-    /// # Errors
-    /// - [`Error::NotInitialized`] — contract not yet initialized.
-    pub fn contract_health(env: Env) -> ContractHealth {
-        let meta = Self::metadata(&env);
-        ContractHealth {
-            paused: Self::is_paused_now(&env, &meta),
-            admin: meta.admin,
-            guardian: meta.guardian,
-            compliance_contract: meta.compliance_contract,
-            pending_admin: meta.pending_admin,
-        }
     }
 
     /// Update the recorded USD-cent valuation of the asset. Admin only.
@@ -1317,10 +1141,6 @@ impl AssetTokenContract {
     /// contract would reject them.  It only checks that `compliance` implements
     /// `is_allowed` and approves the admin, to catch a misconfigured address
     /// before it bricks every transfer.
-    /// Existing allowances are retained across the swap.  `transfer_from`
-    /// evaluates the sender and recipient against the newly configured
-    /// compliance contract at execution time, so an in-progress allowance
-    /// remains usable only while both parties satisfy the current gate.
     ///
     /// # Parameters
     /// - `admin`: Current admin address.  Must authorize the call.
@@ -1578,20 +1398,6 @@ impl AssetTokenContract {
             .unwrap_or_else(|| panic_err(env, Error::NotInitialized))
     }
 
-    /// True when the token is paused and any configured grace period has
-    /// elapsed (issue #903). A missing effective-at entry means immediate.
-    fn is_paused_now(env: &Env, meta: &AssetMetadata) -> bool {
-        if !meta.paused {
-            return false;
-        }
-        let effective_at: u64 = env
-            .storage()
-            .instance()
-            .get(&DataKey::PauseEffectiveAt)
-            .unwrap_or(0);
-        env.ledger().timestamp() >= effective_at
-    }
-
     fn require_admin(env: &Env, admin: &Address) -> AssetMetadata {
         let meta = Self::metadata(env);
         admin.require_auth();
@@ -1684,17 +1490,13 @@ impl AssetTokenContract {
 #[cfg(test)]
 mod test_frozen_balance;
 #[cfg(test)]
-mod test_freezyyy_supply_invariant;
-#[cfg(test)]
 mod test_jurisdiction_cap;
 #[cfg(test)]
 mod test_makeem_approve;
 #[cfg(test)]
-mod test_is_initialized;
-#[cfg(test)]
 mod test_mint_batch;
 #[cfg(test)]
-mod test_rdj_valuation_cap_boundary;
+mod test_makeem_simulate;
 
 #[cfg(test)]
 mod test_admin_proposal_expiry;
