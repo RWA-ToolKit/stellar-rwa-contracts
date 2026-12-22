@@ -1542,6 +1542,8 @@ mod test_assets_by_type_page_events;
 #[cfg(test)]
 mod test_assets_by_type_page_resource_cost;
 #[cfg(test)]
+mod test_freezyyy_asset_id_reuse;
+#[cfg(test)]
 mod test_reactivate_asset_zero_input;
 #[cfg(test)]
 mod test_reactivate_asset_events;
