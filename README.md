@@ -129,14 +129,5 @@ MIT — see [LICENSE](LICENSE).
 <!-- handsoff-issue-427 -->
 - #427: dividend: `claim` still pays out on a cancelled distribution because cancel leaves the snapshot in place and `claim` never checks `completed`
 
-<!-- handsoff-issue-580 -->
-- #580: dividend: test create_distribution_deadline's interaction with a paused or deactivated state
-
-<!-- handsoff-issue-582 -->
-- #582: dividend: test reclaim_unclaimed's zero/empty input
-
-<!-- handsoff-issue-583 -->
-- #583: dividend: test reclaim_unclaimed's event emission
-
-<!-- handsoff-issue-831 -->
-- #831: [Security] dividend::create_distribution_deadline allows deadline in the past
+<!-- handsoff-issue-836 -->
+- #836: [Security] dividend::claim does not protect against claiming into a frozen/non-compliant holder address

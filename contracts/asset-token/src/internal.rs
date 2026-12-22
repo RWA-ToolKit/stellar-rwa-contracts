@@ -43,24 +43,22 @@ pub(crate) fn check_str(env: &Env, s: &String, min_len: u32, max_len: u32) {
     }
 }
 
-/// Snapshot of the asset-token admin and the linked compliance contract's
-/// admin, plus whether the two have drifted apart (issue #828).
-///
-/// `compliance_admin` is `None` when no compliance contract is configured, so
-/// integrators and off-chain monitors can distinguish "no compliance link"
-/// from "admins match". `drifted` is `true` only when a compliance contract is
-/// linked and its admin differs from the asset-token admin.
-///
-/// Operational runbook: rotate both admins together. Rotating the asset-token
-/// admin alone leaves the compliance admin (and its allowlist authority) live;
-/// after any admin rotation, call this view to confirm `drifted == false`.
-pub(crate) fn admin_drift(
-    asset_admin: &soroban_sdk::Address,
-    compliance_admin: Option<soroban_sdk::Address>,
-) -> (soroban_sdk::Address, Option<soroban_sdk::Address>, bool) {
-    let drifted = match &compliance_admin {
-        Some(comp) => comp != asset_admin,
-        None => false,
-    };
-    (asset_admin.clone(), compliance_admin, drifted)
+/// Minimum ledger-sequence gap enforced between consecutive valuation updates
+/// (issue #835). `MAX_VALUATION_CHANGE_BPS` bounds a single call's change, but
+/// without a cooldown an admin could chain many small calls in the same or
+/// adjacent ledgers to ramp the valuation arbitrarily. Requiring at least this
+/// many ledgers between updates turns the per-call cap into a real rate limit.
+pub(crate) const MIN_VALUATION_UPDATE_GAP_LEDGERS: u32 = 1;
+
+/// Enforce the minimum ledger-sequence gap between valuation updates
+/// (issue #835). `last_update_ledger` is the ledger sequence of the previous
+/// valuation update, if any. Panics with `Error::InvalidInput` when the current
+/// ledger is too close to the previous update.
+pub(crate) fn check_valuation_update_gap(env: &Env, last_update_ledger: Option<u32>) {
+    if let Some(last) = last_update_ledger {
+        let current = env.ledger().sequence();
+        if current.saturating_sub(last) < MIN_VALUATION_UPDATE_GAP_LEDGERS {
+            panic_err_value(env, Error::InvalidInput, (last, current));
+        }
+    }
 }
