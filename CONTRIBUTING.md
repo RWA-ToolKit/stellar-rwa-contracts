@@ -173,6 +173,51 @@ Other compliance targets (`compliance_expiry`, `compliance_jurisdiction_race`,
 target, create a file under `fuzz/fuzz_targets/`, register it as a `[[bin]]` in
 `fuzz/Cargo.toml`, and list it in [FUZZING.md](FUZZING.md).
 
+### Adding a fuzz target
+
+1. Add `fuzz/fuzz_targets/<target_name>.rs`. Follow the existing host-side
+   harnesses: define an `Arbitrary` input, generate deterministic cases from
+   `Unstructured`, call a small model or the contract test client, and assert a
+   named invariant. Keep a reproducible seed when the target accepts one.
+2. Register the binary in `fuzz/Cargo.toml`:
+   ```toml
+   [[bin]]
+   name = "<target_name>"
+   path = "fuzz_targets/<target_name>.rs"
+   ```
+3. Run it from the repository root with
+   `cargo run -p rwa-fuzz --bin <target_name>` and document the invariant,
+   input model, and relevant bug or issue in `FUZZING.md`.
+4. The current CI workflow excludes `rwa-fuzz` from the Wasm build and does not
+   run the host fuzz binaries. If a CI fuzz smoke job is added, include the new
+   binary in its explicit target list and keep its runtime bounded.
+
+Minimal deterministic harness shape:
+
+```rust
+use arbitrary::{Arbitrary, Unstructured};
+
+#[derive(Arbitrary, Clone, Copy)]
+struct Input {
+    balance: u64,
+    amount: u64,
+}
+
+fn main() {
+    let raw: Vec<u8> = (0u8..=255).cycle().take(4096).collect();
+    let mut data = Unstructured::new(&raw);
+    for _ in 0..1_000 {
+        let Ok(input) = Input::arbitrary(&mut data) else { break };
+        if let Some(remaining) = input.balance.checked_sub(input.amount) {
+            assert!(remaining <= input.balance);
+        }
+    }
+}
+```
+
+Replace the example arithmetic with the contract invariant under review; add
+the target to `fuzz/Cargo.toml` and the guide before submitting it.
+
 ## Contract interface specs
 
 The build emits a machine-readable interface specification per contract
@@ -223,6 +268,15 @@ NETWORK=testnet IDENTITY=rwa-admin ./scripts/deploy.sh
 This funds the identity, builds, deploys and initializes all four contracts,
 approves the issuer on compliance, deploys a sample asset, and registers it.
 Copy the printed contract ids into [DEPLOYMENTS.md](DEPLOYMENTS.md).
+
+## Reviewing deployment scripts
+
+Changes under `scripts/` receive the same security review as changes under
+`contracts/**/src/`. These scripts select networks, identities, contract ids,
+and deployment arguments, so reviewers should trace untrusted inputs and shell
+expansion, verify that secrets are never printed or persisted, and check the
+failure path before approving. Keep the relevant `bash -n` and ShellCheck CI
+checks passing; never use a real mainnet identity or key in a test.
 
 ## Changelog convention
 
