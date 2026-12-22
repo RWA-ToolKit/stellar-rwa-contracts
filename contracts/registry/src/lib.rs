@@ -798,9 +798,10 @@ impl RegistryContract {
 
     /// Reactivate a previously deactivated asset. Admin only.
     ///
-    /// Adds the asset's valuation back into TVL and increments the active
-    /// count.  Idempotent: does nothing and emits no event if the asset is
-    /// already active.
+    /// Refreshes the asset's valuation from its token contract, adds that
+    /// current value back into TVL and increments the active count.
+    /// Idempotent: does nothing and emits no event if the asset is already
+    /// active.
     ///
     /// The registry has no pause flag. This operation changes the registry
     /// entry's active state and does not inspect the token contract's pause
@@ -840,6 +841,11 @@ impl RegistryContract {
         if entry.active {
             return;
         }
+        // The token may have received a valuation update while it was
+        // deactivated.  Reactivation is the point at which the registry
+        // brings its snapshot back in sync before including it in TVL.
+        let metadata = AssetClient::new(&env, &entry.token_contract).get_metadata();
+        entry.valuation = metadata.valuation;
         entry.active = true;
         env.storage()
             .persistent()

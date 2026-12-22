@@ -104,6 +104,8 @@ enum DataKey {
     Ids,
     Dist(u64),
     Claimed(u64, Address),
+    /// Amount paid for a claimed holder, retained for audit/read APIs.
+    ClaimedAmount(u64, Address),
     /// Distribution ids created for a given asset token, so
     /// `get_distributions_for_asset` only walks that asset's distributions
     /// instead of scanning the global counter (issue #166).
@@ -613,6 +615,26 @@ impl DividendContract {
         Self::share_of(&env, &dist, distribution_id, &holder)
     }
 
+    /// Return the amount already paid to a holder for a distribution.
+    /// Returns zero when the holder has not claimed. The distribution id is
+    /// still validated so unknown ids fail consistently with `claimable`.
+    pub fn claimed_amount(env: Env, distribution_id: u64, holder: Address) -> i128 {
+        Self::load(&env, distribution_id);
+        env.storage()
+            .persistent()
+            .get(&DataKey::ClaimedAmount(distribution_id, holder))
+            .unwrap_or(0)
+    }
+
+    /// Whether a holder has claimed a distribution.
+    pub fn has_claimed(env: Env, distribution_id: u64, holder: Address) -> bool {
+        Self::load(&env, distribution_id);
+        env.storage()
+            .persistent()
+            .get(&DataKey::Claimed(distribution_id, holder))
+            .unwrap_or(false)
+    }
+
     /// The holder's proportional share of an already-loaded distribution,
     /// ignoring whether it was claimed. Shared by `claimable` and `claim` so
     /// `claim` does not load the `Distribution` and check the claimed flag a
@@ -705,6 +727,10 @@ impl DividendContract {
         env.storage()
             .persistent()
             .set(&DataKey::Claimed(distribution_id, holder.clone()), &true);
+        env.storage().persistent().set(
+            &DataKey::ClaimedAmount(distribution_id, holder.clone()),
+            &amount,
+        );
 
         let this = env.current_contract_address();
         TokenClient::new(&env, &dist.payment_token).transfer(&this, &holder, &amount);

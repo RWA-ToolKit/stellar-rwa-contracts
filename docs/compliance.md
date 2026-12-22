@@ -287,9 +287,10 @@ schedules, and anti-flip mechanisms for regulated distributions.
    one node and rejected on another. Boundary behaviour is covered by
    `test_holding_period_boundary_exact` in `contracts/compliance/src/test.rs`.
 
-> **Burning tokens** is not affected by compliance checks: the asset-token
-> contract's `burn` function does not call `is_allowed`, so a locked-up holder
-> can still burn their own tokens even inside the holding period.
+> **Burning tokens** is subject to the same compliance gate as transfers: the
+> asset-token contract calls `is_allowed` for the holder before burning. A
+> suspended, expired, blocked, or still-locked holder must be reinstated or
+> reach eligibility before they can burn their own tokens.
 
 ### New functions
 
@@ -408,10 +409,12 @@ the `FirstAcquiredLedger` entry, so:
 - A suspended address fails `is_allowed` on condition 1 before the hold check
   is reached, so no `hldfail` event is emitted during suspension.
 
-### Burning is unaffected
+### Burning follows compliance
 
-The asset-token `burn` function does not call `is_allowed`, so a holder
-can always burn their own tokens even inside the lock-up window.
+The asset-token `burn` function calls `is_allowed` for the holder. Burning is
+therefore rejected for suspended, expired, blocked, or holding-period-locked
+addresses, just like a transfer from that address. The holder must first be
+approved and eligible under the active compliance contract.
 
 ### Events added
 
