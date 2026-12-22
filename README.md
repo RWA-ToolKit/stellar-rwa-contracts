@@ -22,14 +22,6 @@ Every privileged (admin- or self-authorized) function across all four
 contracts, the role it requires, and the error raised for the wrong caller
 is documented in the [Authority Matrix](docs/AUTHORITY_MATRIX.md).
 
-## Security & Authority Model
-
-Before integrating or reviewing privileged contract flows, read the
-[Authority Matrix](docs/AUTHORITY_MATRIX.md) for caller requirements, the
-[admin handover guide](docs/admin-handover.md) for two-step ownership changes,
-and the [Security Policy](SECURITY.md) for supported versions and disclosure
-scope.
-
 Browse the generated API documentation at
 [RWA ToolKit rustdocs](https://rwa-toolkit.github.io/stellar-rwa-contracts/)
 (published from `main` by `.github/workflows/docs.yml`).
@@ -114,16 +106,6 @@ Runs the full test suite with no network access.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local Soroban setup. Please keep
 `cargo fmt` clean — CI enforces it.
 
-## Topic guides and reference docs
-
-- [Pause policy](README-pause-policy.md)
-- [Valuation guard](README-valuation-guard.md)
-- [Compliance contract swap](README-compliance-swap.md)
-- [Authority matrix](docs/AUTHORITY_MATRIX.md)
-- [Storage TTL strategy](docs/storage-ttl-strategy.md)
-- [Contract guides](docs/)
-- [Security policy](SECURITY.md)
-
 ## Sister repos
 
 - **Web app:** https://github.com/RWA-ToolKit/stellar-rwa-web
@@ -147,5 +129,14 @@ MIT — see [LICENSE](LICENSE).
 <!-- handsoff-issue-427 -->
 - #427: dividend: `claim` still pays out on a cancelled distribution because cancel leaves the snapshot in place and `claim` never checks `completed`
 
-<!-- handsoff-issue-581 -->
-- #581: dividend: test reclaim_unclaimed's unauthorised caller
+<!-- handsoff-issue-576 -->
+- #576: dividend: test create_distribution_deadline's unauthorised caller
+
+<!-- handsoff-issue-577 -->
+- #577: dividend: test create_distribution_deadline's zero/empty input
+
+<!-- handsoff-issue-578 -->
+- #578: dividend: test create_distribution_deadline's event emission
+
+<!-- handsoff-issue-579 -->
+- #579: dividend: test create_distribution_deadline's resource cost
