@@ -43,7 +43,12 @@
 #[cfg(test)]
 extern crate std;
 
+#[cfg(test)]
+mod test_rdj_same_payment_token;
+
 use rwa_common::AssetMetadata;
+#[cfg(test)]
+mod test_makeem_integration;
 use soroban_sdk::{
     contract, contractclient, contracterror, contractimpl, contracttype, symbol_short, Address,
     Env, Map, Vec,
@@ -171,12 +176,16 @@ pub enum Error {
 }
 
 const DAY_IN_LEDGERS: u32 = 17_280;
+// See docs/storage-ttl-strategy.md for the policy and full extend_ttl inventory.
 const INSTANCE_BUMP_AMOUNT: u32 = 30 * DAY_IN_LEDGERS;
 const INSTANCE_LIFETIME_THRESHOLD: u32 = INSTANCE_BUMP_AMOUNT - DAY_IN_LEDGERS;
 
 /// Contract ABI/behavior version. Bump on any change to storage layout or
 /// externally observable behavior so clients and the indexer can detect it.
 pub const VERSION: u32 = 7;
+
+/// Maximum number of distributions returned by one asset-scoped page.
+pub const MAX_DISTRIBUTIONS_PAGE_SIZE: u32 = 100;
 
 #[contract]
 pub struct DividendContract;
@@ -513,6 +522,55 @@ impl DividendContract {
         id
     }
 
+    /// Return the distributions created for `asset_token`.
+    ///
+    /// This legacy view is bounded to [`MAX_DISTRIBUTIONS_PAGE_SIZE`]. Use
+    /// [`Self::get_distributions_for_asset_page`] to read a longer history.
+    pub fn get_distributions_for_asset(env: Env, asset_token: Address) -> Vec<Distribution> {
+        Self::get_distributions_for_asset_page(env, asset_token, 0, MAX_DISTRIBUTIONS_PAGE_SIZE)
+    }
+
+    /// Return one page of distributions created for `asset_token`, ordered by
+    /// creation id. `offset` is the number of matching distributions to skip;
+    /// `limit` is clamped to [`MAX_DISTRIBUTIONS_PAGE_SIZE`]. A zero limit
+    /// selects the maximum page size, matching the other paginated read views.
+    pub fn get_distributions_for_asset_page(
+        env: Env,
+        asset_token: Address,
+        offset: u32,
+        limit: u32,
+    ) -> Vec<Distribution> {
+        let ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::AssetIds(asset_token.clone()))
+            .unwrap_or_else(|| Vec::new(&env));
+        let limit = if limit == 0 || limit > MAX_DISTRIBUTIONS_PAGE_SIZE {
+            MAX_DISTRIBUTIONS_PAGE_SIZE
+        } else {
+            limit
+        };
+        let mut result = Vec::new(&env);
+        if offset >= ids.len() {
+            return result;
+        }
+        let end = ids.len().min(offset.saturating_add(limit));
+        let mut index = offset;
+        while index < end {
+            let id = ids.get(index).unwrap();
+            if let Some(dist) = env.storage().persistent().get(&DataKey::Dist(id)) {
+                env.storage().persistent().extend_ttl(
+                    &DataKey::Dist(id),
+                    INSTANCE_LIFETIME_THRESHOLD,
+                    INSTANCE_BUMP_AMOUNT,
+                );
+                result.push_back(dist);
+            }
+            index += 1;
+        }
+        result
+    }
+
     /// Amount a holder can still claim from a distribution.
     ///
     /// Returns `0` if the holder has already claimed, is not in the
@@ -641,7 +699,10 @@ impl DividendContract {
     pub fn claim(env: Env, distribution_id: u64, holder: Address) {
         holder.require_auth();
         let mut dist = Self::load(&env, distribution_id);
-        // Reject claims against any completed distribution — this covers both
+        // Reject claims against any completed distribution. Cancellation is
+        // intentionally allowed only before the first claim (issue #366), so
+        // refunding an untouched escrow cannot race with a holder claim; this
+        // guard also covers both
         // distributions that were fully paid out and those that were cancelled
         // (issue #427). Without this guard a holder can call `claim` after
         // `cancel_distribution` has returned the escrow to the admin, causing

@@ -38,6 +38,33 @@ comment on your advisory to ping the maintainers again.
 - Deployment scripts in `scripts/`
 - Deployed contract instances listed in [`DEPLOYMENTS.md`](DEPLOYMENTS.md), including the named Testnet contracts. No Mainnet contract ids are currently published.
 
+### Known trust assumptions
+
+These behaviours are intentional in the current source. They are not treated as
+vulnerabilities on their own, but operators must account for them.
+
+- **Single-admin sweep of unclaimed dividends (issue #842).**
+  `dividend.reclaim_unclaimed` transfers the whole remaining balance of a
+  distribution (`total_amount - distributed`) to the stored admin address once
+  the distribution's deadline has passed. It requires one admin signature and
+  has no second approval, timelock, or separate recipient. `cancel_distribution`
+  likewise returns the whole escrow to the admin while no claim has been
+  processed. The trust assumption is that the admin key is the only party able
+  to sweep these funds, and that the key is held securely. A compromised admin
+  key can reclaim the entire unclaimed pool of any distribution whose deadline
+  has passed. Operators should:
+  - run the admin as a multisig account or a hardware-backed key, so that no
+    single key can sign a reclaim (see [Key Management](docs/admin-handover.md#key-management));
+  - set and publish a deadline for each distribution that holders can rely on
+    and that has been reviewed before the distribution is created. A
+    distribution with no deadline can never be reclaimed;
+  - monitor the `reclaim` and `cancel` events (see [`docs/EVENTS.md`](docs/EVENTS.md))
+    and alert on any reclaim or cancellation that was not scheduled.
+
+  A separate treasury recipient for reclaimed funds is a possible fix. It would
+  change the function's ABI and storage, so it is a proposal for the maintainers
+  and is not implemented here.
+
 ## Supported Versions
 
 Security fixes are made on the default branch and released from it. There are

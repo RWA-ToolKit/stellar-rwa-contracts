@@ -4,6 +4,14 @@ use soroban_sdk::{Address, Env};
 
 use crate::{internal::panic_with_error, DataKey, Error, KycRecord};
 
+/// Maximum allowed minimum holding period, in ledgers.
+///
+/// Caps the holding period so a misconfigured (or compromised) admin cannot
+/// freeze holders' transfer eligibility indefinitely. Roughly one year at
+/// ~5s per ledger (~6.3M ledgers) is a generous upper bound for any real
+/// compliance policy.
+pub(crate) const MAX_MIN_HOLDING_PERIOD: u64 = 6_311_520;
+
 /// Verify that `admin` matches the stored admin and has authorized the call.
 ///
 /// Admin-critical instance keys (`Admin`, `PendingAdmin`, compliance contract
@@ -23,6 +31,17 @@ pub(crate) fn require_admin(env: &Env, admin: &Address) {
     admin.require_auth();
     if stored != *admin {
         panic_with_error(env, Error::Unauthorized);
+    }
+}
+
+/// Validate a configured minimum holding period (in ledgers).
+///
+/// Rejects values above [`MAX_MIN_HOLDING_PERIOD`] with a descriptive error so
+/// misconfiguration is caught at call time rather than silently accepted.
+/// A value of `0` is permitted and explicitly means the control is disabled.
+pub(crate) fn validate_min_holding_period(env: &Env, min_ledgers: u64) {
+    if min_ledgers > MAX_MIN_HOLDING_PERIOD {
+        panic_with_error(env, Error::InvalidHoldingPeriod);
     }
 }
 

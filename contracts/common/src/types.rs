@@ -25,3 +25,19 @@ pub struct AssetMetadata {
     /// proposal in flight.
     pub pending_admin: Option<Address>,
 }
+
+/// Reason code attached to asset deactivation/reactivation audit events
+/// (issue #834). Allows off-chain monitoring and compliance audits to
+/// distinguish admin-initiated actions from compliance-driven ones.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeactivationReason {
+    /// Routine maintenance or operational action.
+    Maintenance,
+    /// Compliance flagged the issuer or asset.
+    Compliance,
+    /// Administrative action initiated by the admin.
+    Admin,
+    /// Any other reason, with a free-form description.
+    Other(String),
+}

@@ -1,5 +1,9 @@
 # Asset Token — SEP-41 Conformance Audit
 
+**Who should read this:** Integrators implementing SEP-41 token calls, issuer
+operators managing token configuration and administrative controls, and
+auditors reviewing compliance gates, pause behavior, and interface deviations.
+
 This document tracks conformance of `contracts/asset-token/src/lib.rs` against
 the [SEP-41](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0041.md)
 fungible token interface, as required for the web app's allowance-reading
@@ -97,8 +101,21 @@ distribution flow.
 - `total_supply() -> i128`
 - `pause(caller)` — admin auth, or the optional guardian's; `unpause(admin)` — admin auth only.
 - `set_guardian(admin, guardian)` — admin auth; may set or clear the guardian while paused. The contract has no separate deactivated state.
+- `check_eligibility(addresses) -> Vec<Eligibility>` — read-only; why each
+  address passes or fails the compliance gate. See
+  [Why was a transfer rejected?](#why-was-a-transfer-rejected-issue-849).
 - `get_metadata() -> AssetMetadata`
-- `update_valuation(admin, new_valuation)` — admin auth.
+- `update_valuation(admin, new_valuation)` — admin auth. Rejected with
+  `ValuationCooldownActive` within the configured cooldown of the previous
+  valuation change (issue #921).
+- `override_valuation(admin, new_valuation)` — admin auth; skips the cooldown
+  for urgent corrections. The per-update cap still applies and the cooldown
+  restarts.
+- `set_valuation_cooldown(admin, ledgers)` — admin auth; minimum ledgers
+  between `update_valuation` calls, `0` (default) to disable, at most
+  `MAX_VALUATION_COOLDOWN_LEDGERS` (30 days).
+- `get_valuation_cooldown() -> u32`, `get_last_valuation_ledger() -> Option<u32>`,
+  `valuation_cooldown_remaining() -> u32`
 - `set_compliance(admin, compliance)` — admin auth; repoints the gate.
 - `propose_admin(admin, new_admin)` — admin auth; records a pending successor.
   The role does not move yet.
@@ -165,6 +182,41 @@ confirmed, so the swap can be rolled back by repointing to it if needed.
 | 12   | NoPendingAdmin         | `accept_admin`/`cancel_admin_proposal` with nothing pending |
 | 13   | InsufficientAllowance  | `transfer_from` over allowance / expired |
 | 14   | ValuationChangeTooLarge | single `update_valuation` moves value beyond the per-update cap |
+| 17   | ValuationCooldownActive | `update_valuation` within the configured cooldown (#921) |
+
+## Why was a transfer rejected? (issue #849)
+
+Codes #7 and #8 say which side failed, not why. The reason cannot travel in an
+event: Soroban discards every event of a failed call, so anything published
+before the rejection never reaches the ledger. It is available from a
+read-only call instead:
+
+```text
+check_eligibility([from, to]) -> [Allowed, KycExpired]
+```
+
+| Value | `Eligibility` | Meaning |
+|---|---|---|
+| 0 | `Allowed` | passes every rule |
+| 1 | `NotRegistered` | no KYC record (never onboarded, removed or pruned) |
+| 2 | `Suspended` | suspended by the compliance admin |
+| 3 | `KycExpired` | approval has lapsed |
+| 4 | `JurisdictionBlocked` | the holder's jurisdiction is blocked |
+| 5 | `HoldingPeriodActive` | minimum holding period not elapsed |
+| 6 | `NotApproved` | denied without a more specific reason |
+
+- Simulate it before submitting, or after a #7/#8 failure. Results are in the
+  order of the input, so for `transfer_batch` pass `[from, to_1, to_2, ...]` to
+  find the refused entry. `transfer_from` checks `from` and `to`, not the
+  spender; `mint` checks the recipient and `burn` the holder.
+- If several rules fail, the first in the order registration, status, expiry,
+  jurisdiction, holding period is reported.
+- `Allowed` covers the compliance gate only. Pause, balance, allowance and the
+  jurisdiction cap have their own error codes. Eligibility can also change
+  between the query and a later transaction.
+- `NotApproved` is what a compliance contract without `eligibility_of` yields
+  for every denial, because only its `is_allowed` can be asked.
+- Transfers themselves still call only `is_allowed`, at the same cost.
 
 ## Events
 
@@ -173,7 +225,7 @@ confirmed, so the swap can be rolled back by repointing to it if needed.
 | `mint`      | (to) → amount           | mint / init  |
 | `transfer`  | (from, to) → amount     | transfer     |
 | `burn`      | (from) → amount         | burn         |
-| `pause`     | admin                   | pause        |
+| `pause`     | (role) → caller         | pause; role is `admin` or `guardian` |
 | `unpause`   | admin                   | unpause      |
 | `valuation` | new valuation           | valuation up |
 | `setcomp`   | compliance address      | gate changed |

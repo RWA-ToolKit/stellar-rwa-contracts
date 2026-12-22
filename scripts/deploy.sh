@@ -7,7 +7,7 @@
 #   ./scripts/deploy.sh                 # deploy to testnet with identity "rwa-admin"
 #   NETWORK=testnet IDENTITY=rwa-admin ./scripts/deploy.sh
 #
-# Requirements: stellar CLI (>= 22), a funded identity on the target network.
+# Requirements: Stellar CLI (>= 26.0.0), a funded identity on the target network.
 # The script is idempotent about building; deployment always creates fresh
 # contract instances and prints their ids.
 #
@@ -37,8 +37,30 @@ NETWORK="${EXPLICIT_NETWORK:-${NETWORK:-testnet}}"
 IDENTITY="${EXPLICIT_IDENTITY:-${IDENTITY:-rwa-admin}}"
 WASM_DIR="$ROOT/target/wasm32v1-none/release"
 
+MIN_STELLAR_CLI_MAJOR=26
+if ! command -v stellar >/dev/null 2>&1; then
+  echo "==> Error: Stellar CLI is required (minimum version ${MIN_STELLAR_CLI_MAJOR}.0.0)." >&2
+  exit 1
+fi
+if ! STELLAR_VERSION_OUTPUT="$(stellar --version 2>&1)"; then
+  echo "==> Error: could not read the Stellar CLI version." >&2
+  exit 1
+fi
+if [[ "$STELLAR_VERSION_OUTPUT" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+  STELLAR_VERSION="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+  STELLAR_MAJOR="${BASH_REMATCH[1]}"
+else
+  echo "==> Error: unrecognized Stellar CLI version output: $STELLAR_VERSION_OUTPUT" >&2
+  exit 1
+fi
+if (( STELLAR_MAJOR < MIN_STELLAR_CLI_MAJOR )); then
+  echo "==> Error: Stellar CLI ${STELLAR_VERSION} is too old; use ${MIN_STELLAR_CLI_MAJOR}.0.0 or newer." >&2
+  exit 1
+fi
+
 echo "==> Network:  $NETWORK"
 echo "==> Identity: $IDENTITY"
+echo "==> Stellar CLI: $STELLAR_VERSION"
 
 if [[ "$NETWORK" == "mainnet" ]]; then
   echo "==> WARNING: This deploy targets mainnet and will spend live fees."

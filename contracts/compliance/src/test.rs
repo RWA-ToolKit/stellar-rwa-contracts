@@ -32,7 +32,7 @@ fn test_version() {
 #[test]
 fn test_version_returns_expected_constant() {
     let (_env, client, _admin) = setup();
-    assert_eq!(client.version(), 1u32);
+    assert_eq!(client.version(), 4u32);
     assert_eq!(client.version(), VERSION);
 }
 
@@ -658,6 +658,56 @@ fn test_add_to_allowlist_batch_duplicate_address_with_invalid_entry_reverts() {
     assert!(!client.is_allowed(&user));
 }
 
+/// Issue #841: a batch mixing a valid entry, a duplicate address and a
+/// malformed jurisdiction must be all-or-nothing. The malformed entry panics,
+/// so the valid entry and the duplicate pair must not be admitted either.
+#[test]
+fn test_add_to_allowlist_batch_malformed_and_duplicate_admits_nothing() {
+    let (env, client, admin) = setup();
+    let valid = Address::generate(&env);
+    let dup = Address::generate(&env);
+    let malformed = Address::generate(&env);
+    let us = String::from_str(&env, "US");
+    let ke = String::from_str(&env, "KE");
+    let bad_code = String::from_str(&env, "U1");
+
+    let mut entries: Vec<AllowlistEntry> = Vec::new(&env);
+    entries.push_back(AllowlistEntry {
+        address: valid.clone(),
+        jurisdiction: us.clone(),
+        expires_at: 0,
+    });
+    entries.push_back(AllowlistEntry {
+        address: dup.clone(),
+        jurisdiction: us.clone(),
+        expires_at: 0,
+    });
+    entries.push_back(AllowlistEntry {
+        address: dup.clone(),
+        jurisdiction: ke.clone(),
+        expires_at: 0,
+    });
+    entries.push_back(AllowlistEntry {
+        address: malformed.clone(),
+        jurisdiction: bad_code,
+        expires_at: 0,
+    });
+
+    assert_eq!(
+        client.try_add_to_allowlist_batch(&admin, &entries),
+        Err(Ok(Error::InvalidJurisdiction.into()))
+    );
+
+    // Nothing from the batch is admitted: no allowlist slot, no record, no
+    // allowed status for any of the three addresses.
+    assert_eq!(client.get_allowlist_count(), 0);
+    assert_eq!(client.get_allowlist().len(), 0);
+    for addr in [valid, dup, malformed] {
+        assert!(client.get_record(&addr).is_none());
+        assert!(!client.is_allowed(&addr));
+    }
+}
+
 #[test]
 #[should_panic(expected = "Error(Contract, #5)")]
 fn test_add_to_allowlist_batch_non_admin_rejected() {
@@ -1184,6 +1234,29 @@ fn test_reinstate_missing_record_rejected() {
 }
 
 // ---- issue: paginated allowlist listing ----
+
+#[test]
+fn test_854_allowlist_page_empty_and_exact_last_page_boundaries() {
+    let (env, client, admin) = setup();
+    for offset in [0, 1, u32::MAX] {
+        for limit in [0, 1, u32::MAX] {
+            assert!(client.get_allowlist_page(&offset, &limit).is_empty());
+        }
+    }
+    let mut addresses = Vec::new(&env);
+    for _ in 0..4 {
+        let address = Address::generate(&env);
+        client.add_to_allowlist(&admin, &address, &String::from_str(&env, "US"), &0);
+        addresses.push_back(address);
+    }
+    assert_eq!(client.get_allowlist_page(&0, &0), addresses);
+    assert_eq!(
+        client.get_allowlist_page(&2, &2),
+        Vec::from_array(&env, [addresses.get(2).unwrap(), addresses.get(3).unwrap()])
+    );
+    assert!(client.get_allowlist_page(&4, &2).is_empty());
+    assert!(client.get_allowlist_page(&u32::MAX, &u32::MAX).is_empty());
+}
 
 #[test]
 fn test_get_allowlist_page_offset_and_limit() {
@@ -2769,6 +2842,30 @@ fn test_block_jurisdiction_batch_orderings_converge() {
 
     // Silence the unused binding from the helper above.
     let _ = ir;
+}
+
+/// A jurisdiction block racing with KYC reclassification must follow the
+/// record's current jurisdiction rather than leaving stale holder state.
+#[test]
+fn test_jurisdiction_block_and_reapproval_converge_deterministically() {
+    let (env, client, admin) = setup();
+    let holder = Address::generate(&env);
+    let us = String::from_str(&env, "US");
+    let de = String::from_str(&env, "DE");
+
+    client.add_to_allowlist(&admin, &holder, &us, &0);
+    client.block_jurisdiction(&admin, &us);
+    assert!(!client.is_allowed(&holder));
+
+    client.add_to_allowlist(&admin, &holder, &de, &0);
+    assert!(client.is_allowed(&holder));
+
+    client.block_jurisdiction(&admin, &de);
+    client.unblock_jurisdiction(&admin, &us);
+    assert!(!client.is_allowed(&holder));
+    client.unblock_jurisdiction(&admin, &de);
+    assert!(client.is_allowed(&holder));
+    assert_eq!(client.get_record(&holder).unwrap().jurisdiction, de);
 }
 
 // ---- issue #720: is_allowed resource budget ----

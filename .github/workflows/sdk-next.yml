@@ -28,7 +28,7 @@ jobs:
         # next-pre: newest release including pre-releases (e.g. 30.0.0-rc.1).
         channel: [latest-26, next-stable, next-pre]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Rust
@@ -52,6 +52,34 @@ jobs:
           sed -i -E 's/^soroban-sdk = \{ version = "[^"]*"/soroban-sdk = { version = "${{ steps.pick.outputs.version }}"/' fuzz/Cargo.toml
           cargo update --workspace
           cargo tree -p asset-token -i soroban-sdk --depth 0
+      - name: Build (wasm)
+        run: cargo build --workspace --exclude rwa-fuzz --release --target wasm32v1-none
+      - name: Test
+        run: cargo test --workspace --exclude rwa-fuzz
+
+  # Re-tests the `ed25519-dalek = "=2.2"` pin in Cargo.toml against the newest
+  # ed25519-dalek release (#924), so the pin is lifted as soon as the current
+  # soroban-sdk works with it instead of going stale. A pass means the pin can
+  # go; see "The ed25519-dalek pin" in CONTRIBUTING.md.
+  ed25519-dalek-next:
+    name: ed25519-dalek latest
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup show
+      - name: Lift the pin to the newest release
+        run: |
+          set -euo pipefail
+          version=$(curl -fsSL -A "stellar-rwa-contracts-ci" https://crates.io/api/v1/crates/ed25519-dalek | jq -r .crate.max_stable_version)
+          echo "Testing against ed25519-dalek $version"
+          sed -i -E "s/^ed25519-dalek = \"[^\"]*\"/ed25519-dalek = \"=$version\"/" Cargo.toml
+          grep -n '^ed25519-dalek' Cargo.toml
+          cargo update -p ed25519-dalek
+          cargo tree -i ed25519-dalek --depth 0
       - name: Build (wasm)
         run: cargo build --workspace --exclude rwa-fuzz --release --target wasm32v1-none
       - name: Test
