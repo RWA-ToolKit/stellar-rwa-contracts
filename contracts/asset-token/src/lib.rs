@@ -836,10 +836,28 @@ impl AssetTokenContract {
     /// # Events
     /// None.
     pub fn allowance(env: Env, from: Address, spender: Address) -> i128 {
+        Self::allowance_with_expiration(env, from, spender).0
+    }
+
+    /// Returns the remaining allowance together with the ledger at which it
+    /// expires.  The amount follows [`Self::allowance`] semantics and is zero
+    /// after expiry, while the expiration ledger is retained for callers that
+    /// need to explain when an approval lapsed.
+    ///
+    /// A missing allowance returns `(0, 0)`.  For an expired allowance the
+    /// second tuple element still reports its stored expiration ledger.
+    pub fn allowance_with_expiration(
+        env: Env,
+        from: Address,
+        spender: Address,
+    ) -> (i128, u32) {
         let key = DataKey::Allowance(from, spender);
         match env.storage().temporary().get::<_, AllowanceValue>(&key) {
-            Some(v) if v.expiration_ledger >= env.ledger().sequence() => v.amount,
-            _ => 0,
+            Some(v) if v.expiration_ledger >= env.ledger().sequence() => {
+                (v.amount, v.expiration_ledger)
+            }
+            Some(v) => (0, v.expiration_ledger),
+            None => (0, 0),
         }
     }
 
@@ -1243,6 +1261,10 @@ impl AssetTokenContract {
     /// contract would reject them.  It only checks that `compliance` implements
     /// `is_allowed` and approves the admin, to catch a misconfigured address
     /// before it bricks every transfer.
+    /// Existing allowances are retained across the swap.  `transfer_from`
+    /// evaluates the sender and recipient against the newly configured
+    /// compliance contract at execution time, so an in-progress allowance
+    /// remains usable only while both parties satisfy the current gate.
     ///
     /// # Parameters
     /// - `admin`: Current admin address.  Must authorize the call.
