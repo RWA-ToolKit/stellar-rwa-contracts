@@ -318,7 +318,10 @@ distributions per asset token (issue #166).
   contract only enforces structural sanity: each entry's balance must be
   non-negative (issue #291) and no address may appear twice (issue #290) — a
   duplicate would otherwise be counted in the denominator but be unclaimable,
-  permanently stranding that slice of the escrow.
+  permanently stranding that slice of the escrow. The only asset-token value
+  read at creation is `total_supply()`, used as a non-zero check; see
+  [Known trust assumptions in `SECURITY.md`](../SECURITY.md#known-trust-assumptions)
+  (issue #851).
 - **`asset_token` validation (issue #674):** `create_distribution` (and
   `create_distribution_deadline`) performs an early sanity cross-contract call
   to the supplied `asset_token` — it invokes `version()` on the token before
