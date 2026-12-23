@@ -65,6 +65,19 @@ vulnerabilities on their own, but operators must account for them.
   change the function's ABI and storage, so it is a proposal for the maintainers
   and is not implemented here.
 
+- **Asset-token snapshot is caller-supplied (issue #851).**
+  `dividend.create_distribution`, which wraps `create_distribution_deadline`,
+  reads one value from the linked asset token: `total_supply()`, which must be
+  greater than zero or the call fails with `ZeroSupply`. It does not read any
+  holder balance from the asset token. The denominator stored for the
+  distribution is the sum of the admin-supplied `eligible` list, not the
+  asset token's `total_supply()`. Distributions therefore trust that the
+  `eligible` snapshot reflects the asset token's holders at creation time. The
+  contract does not verify it, and a wrong or malicious snapshot is not caught
+  on chain. Operators should build the `eligible` list from the asset token's
+  balances at creation and review it before the distribution is funded (see
+  [the security considerations in `docs/dividend.md`](docs/dividend.md#security-considerations)).
+
 ## Supported Versions
 
 Security fixes are made on the default branch and released from it. There are
